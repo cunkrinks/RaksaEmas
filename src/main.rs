@@ -385,7 +385,7 @@ impl eframe::App for App {
                         ui.colored_label(egui::Color32::GRAY, format!("v{}", env!("CARGO_PKG_VERSION")));
                     });
                     ui.add_space(6.0);
-                    ui.label("Aplikasi desktop untuk mencatat pembelian emas Antam, memantau harga, serta menghitung profit, return, dan zakat — pengganti antam.xlsx.");
+                    ui.label("Aplikasi desktop untuk mencatat pembelian emas Antam, memantau harga, serta menghitung profit, return, dan zakat.");
                     ui.add_space(8.0);
                     ui.strong("🔒 Privasi & keamanan");
                     ui.label("• Semua data tersimpan lokal di komputermu, terenkripsi SQLCipher (AES-256) dengan password yang kamu buat.");

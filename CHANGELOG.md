@@ -25,7 +25,7 @@ Konvensi rilis: setiap kali men-tag versi baru, pindahkan isi **[Unreleased]** k
   - label sumber harga buyback (tanggal + nilai/gram) dengan peringatan oranye bila lebih dari 1 hari lalu
 
 ### Diubah
-- Tombol "Impor dari Excel" → **"Migrasi dari Excel lama"** — hanya untuk format `antam.xlsx` pribadi (sheet `Inventory` + `Harga History`), bukan format hasil ekspor; pemindahan data antar komputer memakai Backup DB
+- Tombol "Impor dari Excel" → **"Migrasi dari Excel lama"** — hanya untuk format Excel lama (sheet `Inventory` + `Harga History`), bukan format hasil ekspor; pemindahan data antar komputer memakai Backup DB
 - Database: tabel baru `sales` + kolom `purchase_id` (migrasi otomatis saat app dibuka; data lama aman)
 
 ### Diperbaiki
