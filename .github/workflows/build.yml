@@ -33,10 +33,15 @@ jobs:
           shared-key: ${{ matrix.name }}
 
       # Vendored OpenSSL (via rusqlite bundled-sqlcipher) butuh perl yang utuh;
-      # perl Git-for-Windows di PATH default runner tidak lengkap -> pakai Strawberry Perl
-      - name: Prepend Strawberry Perl (Windows)
+      # perl Git-for-Windows di PATH default runner tidak lengkap -> instal Strawberry Perl
+      - name: Install Strawberry Perl & prepend PATH (Windows)
         if: matrix.name == 'windows-x86_64'
-        run: '"C:\Strawberry\perl\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding ascii'
+        run: |
+          choco install strawberryperl --no-progress -y
+          Add-Content $env:GITHUB_PATH 'C:\Strawberry\c\bin'
+          Add-Content $env:GITHUB_PATH 'C:\Strawberry\perl\site\bin'
+          Add-Content $env:GITHUB_PATH 'C:\Strawberry\perl\bin'
+          & 'C:\Strawberry\perl\bin\perl.exe' -v
         shell: pwsh
 
       - name: Build (release)
