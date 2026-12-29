@@ -934,23 +934,35 @@ impl App {
                     });
             }
 
-            // jumlah buah + info berat per buah & total
+            // jumlah buah: dropdown 1..maks sesuai sisa stok lot terpilih (guardrail)
             let unit = form.lot.and_then(|l| purchases.get(l)).map(|p| p.berat_gr / p.jml.max(1) as f64);
             let sisa_lot = form.lot.map(|l| sisa_lots[l]);
-            ui.horizontal(|ui| {
-                ui.label("Jumlah dijual (buah)");
-                ui.text_edit_singleline(&mut form.jml);
-                if let (Some(u), Some(sl)) = (unit, sisa_lot) {
-                    let jml_in: f64 = form.jml.trim().parse().unwrap_or(0.0);
-                    if jml_in >= 1.0 {
-                        ui.colored_label(egui::Color32::GRAY, format!("→ total {} gr", fmt_num(jml_in * u)));
-                    }
-                    let maks = (sl / u).floor();
-                    if maks >= 1.0 {
-                        ui.colored_label(egui::Color32::GRAY, format!("(maks {} buah · sisa {} gr)", maks as i64, fmt_num(sl)));
-                    }
+            if let (Some(u), Some(sl)) = (unit, sisa_lot) {
+                let maks = (sl / u).floor() as usize;
+                if maks >= 1 {
+                    let mut selected = form
+                        .jml
+                        .trim()
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|j| (1..=maks).contains(j))
+                        .unwrap_or(1);
+                    egui::ComboBox::from_id_salt("jml_jual")
+                        .selected_text(format!("{selected} buah → total {} gr", fmt_num(selected as f64 * u)))
+                        .show_ui(ui, |ui| {
+                            for i in 1..=maks {
+                                ui.selectable_value(
+                                    &mut selected,
+                                    i,
+                                    format!("{i} buah · {} gr", fmt_num(i as f64 * u)),
+                                );
+                            }
+                        });
+                    form.jml = selected.to_string();
+                } else {
+                    ui.colored_label(egui::Color32::GOLD, "lot ini sudah habis terjual — pilih lot lain");
                 }
-            });
+            }
             ui.horizontal(|ui| {
                 ui.label("Uang diterima");
                 ui.text_edit_singleline(&mut form.harga);
