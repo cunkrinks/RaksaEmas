@@ -1066,23 +1066,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
-name = "emasku"
-version = "0.1.0"
-dependencies = [
- "calamine",
- "chrono",
- "eframe",
- "egui_extras",
- "egui_plot",
- "jiff",
- "png",
- "rfd",
- "rusqlite",
- "ureq",
- "winresource",
-]
-
-[[package]]
 name = "emath"
 version = "0.38.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3096,6 +3079,23 @@ name = "r-efi"
 version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
+
+[[package]]
+name = "raksaemas"
+version = "0.2.0"
+dependencies = [
+ "calamine",
+ "chrono",
+ "eframe",
+ "egui_extras",
+ "egui_plot",
+ "jiff",
+ "png",
+ "rfd",
+ "rusqlite",
+ "ureq",
+ "winresource",
+]
 
 [[package]]
 name = "rand"

@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=EmasKu
+Name=RaksaEmas
 Comment=Catatan investasi emas Antam
-Exec=/home/cunkrink/.local/bin/emasku
-Icon=emasku
+Exec=/home/cunkrink/.local/bin/raksaemas
+Icon=raksaemas
 Terminal=false
 Categories=Office;Finance;
-StartupWMClass=emasku
+StartupWMClass=raksaemas
 StartupNotify=true

@@ -1,4 +1,4 @@
-# EmasKu
+# RaksaEmas
 
 Aplikasi GUI desktop (Rust + egui) untuk mencatat pembelian emas Antam, memantau
 harga, menghitung profit/return/zakat — pengganti `antam.xlsx`.
@@ -7,9 +7,9 @@ Icon: batangan emas + grafik hijau (`assets/icon.png`, konsep B di `../branding/
 ## Unduh (tanpa build)
 
 Setiap rilis punya artifact siap pakai di **Actions → build → run terbaru** (atau Releases saat tag dibuat):
-- Linux: `emasku-linux-x86_64.tar.gz`
-- Windows: `EmasKu-windows-x86_64.zip` (icon sudah ter-embed di exe)
-- macOS: `EmasKu-macos-aarch64.dmg` (Apple Silicon) / `EmasKu-macos-x86_64.dmg` (Intel)
+- Linux: `RaksaEmas-linux-x86_64.tar.gz`
+- Windows: `RaksaEmas-windows-x86_64.zip` (icon sudah ter-embed di exe)
+- macOS: `RaksaEmas-macos-aarch64.dmg` (Apple Silicon) / `RaksaEmas-macos-x86_64.dmg` (Intel)
   - App belum ditandatangani: klik kanan → Open pertama kali.
 
 ## Menjalankan
@@ -32,13 +32,13 @@ dengan password yang kamu buat saat first launch.
 ```bash
 cargo build --release
 mkdir -p ~/.local/bin
-cp target/release/emasku ~/.local/bin/
-# icon: branding/icon-b-batangan-grafik.png -> ~/.local/share/icons/hicolor/512x512/apps/emasku.png
-# .desktop: ~/.local/share/applications/emasku.desktop (lihat repo docs/)
+cp target/release/raksaemas ~/.local/bin/
+# icon: branding/icon-b-batangan-grafik.png -> ~/.local/share/icons/hicolor/512x512/apps/raksaemas.png
+# .desktop: ~/.local/share/applications/raksaemas.desktop (lihat repo docs/)
 update-desktop-database ~/.local/share/applications
 ```
 
-Di KDE Plasma, `StartupWMClass=emasku` pada `.desktop` wajib dicocokkan dengan
+Di KDE Plasma, `StartupWMClass=raksaemas` pada `.desktop` wajib dicocokkan dengan
 nama binary (WM_CLASS di X11 = argv[0], di Wayland = app_id winit).
 
 ## Fitur

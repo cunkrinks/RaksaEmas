@@ -58,11 +58,11 @@ jobs:
         if: matrix.name == 'linux-x86_64'
         run: |
           mkdir -p dist/usr/bin dist/share/applications dist/share/icons/hicolor/512x512/apps
-          cp target/release/emasku dist/usr/bin/
-          cp emasku.desktop dist/share/applications/
-          cp assets/icon.png dist/share/icons/hicolor/512x512/apps/emasku.png
-          tar czf EmasKu-linux-x86_64.tar.gz -C dist .
-          sha256sum EmasKu-linux-x86_64.tar.gz > EmasKu-linux-x86_64.tar.gz.sha256
+          cp target/release/raksaemas dist/usr/bin/
+          cp raksaemas.desktop dist/share/applications/
+          cp assets/icon.png dist/share/icons/hicolor/512x512/apps/raksaemas.png
+          tar czf RaksaEmas-linux-x86_64.tar.gz -C dist .
+          sha256sum RaksaEmas-linux-x86_64.tar.gz > RaksaEmas-linux-x86_64.tar.gz.sha256
         shell: bash
 
       # --- Windows: zip berisi exe (icon sudah ter-embed via build.rs) ---
@@ -70,10 +70,10 @@ jobs:
         if: matrix.name == 'windows-x86_64'
         run: |
           mkdir dist
-          cp target/release/emasku.exe dist/EmasKu.exe
-          Compress-Archive -Path dist/EmasKu.exe -DestinationPath EmasKu-windows-x86_64.zip
-          $h = (Get-FileHash EmasKu-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
-          "$h  EmasKu-windows-x86_64.zip" | Out-File EmasKu-windows-x86_64.zip.sha256
+          cp target/release/raksaemas.exe dist/RaksaEmas.exe
+          Compress-Archive -Path dist/RaksaEmas.exe -DestinationPath RaksaEmas-windows-x86_64.zip
+          $h = (Get-FileHash RaksaEmas-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+          "$h  RaksaEmas-windows-x86_64.zip" | Out-File RaksaEmas-windows-x86_64.zip.sha256
         shell: pwsh
 
       # --- macOS: .app bundle + DMG ---
@@ -81,38 +81,38 @@ jobs:
         if: startsWith(matrix.name, 'macos')
         run: |
           TARGET="${{ matrix.name == 'macos-x86_64' && 'x86_64-apple-darwin' || 'aarch64-apple-darwin' }}"
-          BIN="target/$TARGET/release/emasku"
-          APP="EmasKu.app"
+          BIN="target/$TARGET/release/raksaemas"
+          APP="RaksaEmas.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-          cp "$BIN" "$APP/Contents/MacOS/EmasKu"
+          cp "$BIN" "$APP/Contents/MacOS/RaksaEmas"
           cp assets/icon.icns "$APP/Contents/Resources/"
           cat > "$APP/Contents/Info.plist" << PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
           <dict>
-            <key>CFBundleName</key><string>EmasKu</string>
-            <key>CFBundleDisplayName</key><string>EmasKu</string>
-            <key>CFBundleIdentifier</key><string>com.cunkrink.emasku</string>
+            <key>CFBundleName</key><string>RaksaEmas</string>
+            <key>CFBundleDisplayName</key><string>RaksaEmas</string>
+            <key>CFBundleIdentifier</key><string>com.cunkrink.raksaemas</string>
             <key>CFBundleVersion</key><string>${GITHUB_REF_NAME:-dev}</string>
             <key>CFBundleShortVersionString</key><string>${GITHUB_REF_NAME:-dev}</string>
-            <key>CFBundleExecutable</key><string>EmasKu</string>
+            <key>CFBundleExecutable</key><string>RaksaEmas</string>
             <key>CFBundleIconFile</key><string>icon</string>
             <key>LSMinimumSystemVersion</key><string>11.0</string>
             <key>NSHighResolutionCapable</key><true/>
           </dict>
           </plist>
           PLIST
-          hdiutil create -volname EmasKu -srcfolder "$APP" -ov -format UDZO "EmasKu-${{ matrix.name }}.dmg"
-          shasum -a 256 "EmasKu-${{ matrix.name }}.dmg" > "EmasKu-${{ matrix.name }}.dmg.sha256"
+          hdiutil create -volname RaksaEmas -srcfolder "$APP" -ov -format UDZO "RaksaEmas-${{ matrix.name }}.dmg"
+          shasum -a 256 "RaksaEmas-${{ matrix.name }}.dmg" > "RaksaEmas-${{ matrix.name }}.dmg.sha256"
         shell: bash
 
       - name: Upload artifact
         uses: actions/upload-artifact@v5
         with:
-          name: EmasKu-${{ matrix.name }}
+          name: RaksaEmas-${{ matrix.name }}
           path: |
-            EmasKu-*
+            RaksaEmas-*
           if-no-files-found: error
 
   release:
@@ -129,5 +129,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            EmasKu-*
+            RaksaEmas-*
           generate_release_notes: true

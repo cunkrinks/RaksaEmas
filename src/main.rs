@@ -156,8 +156,8 @@ impl App {
                 self.db = Some(db);
                 self.layar = Layar::Utama;
                 let ket = match self.kondisi {
-                    DbFile::Baru => "Selamat datang di EmasKu!",
-                    DbFile::Polos => "Selamat datang di EmasKu! Data lama aman.",
+                    DbFile::Baru => "Selamat datang di RaksaEmas!",
+                    DbFile::Polos => "Selamat datang di RaksaEmas! Data lama aman.",
                     DbFile::Terenkripsi => "Selamat datang kembali!",
                 };
                 self.status = ket.into();
@@ -271,7 +271,7 @@ impl App {
             ui.centered_and_justified(|ui| {
                 ui.add_space(60.0);
                 ui.vertical_centered(|ui| {
-                    ui.heading("🔒 EmasKu");
+                    ui.heading("🔒 RaksaEmas");
                     ui.add_space(8.0);
                     ui.label(egui::RichText::new("Catatan investasi emas Antam").weak());
                     ui.add_space(16.0);
@@ -390,7 +390,7 @@ impl App {
             }
             ui.separator();
             if ui.button("💾 Backup DB").clicked() {
-                let nama = format!("emasku-backup-{}.db", Local::now().date_naive().format("%Y-%m-%d"));
+                let nama = format!("raksaemas-backup-{}.db", Local::now().date_naive().format("%Y-%m-%d"));
                 if let Some(file) = rfd::FileDialog::new()
                     .set_file_name(&nama)
                     .add_filter("Database", &["db"])
@@ -875,13 +875,13 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 720.0])
-            .with_title("EmasKu")
-            .with_app_id("emasku") // penting di Wayland: dock GNOME memakai app_id + .desktop
+            .with_title("RaksaEmas")
+            .with_app_id("raksaemas") // penting di Wayland: dock GNOME memakai app_id + .desktop
             .with_icon(std::sync::Arc::new(load_icon())),
         ..Default::default()
     };
     eframe::run_native(
-        "EmasKu",
+        "RaksaEmas",
         options,
         Box::new(move |_cc| Ok(Box::new(App::baru()))),
     )
