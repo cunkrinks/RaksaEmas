@@ -629,7 +629,7 @@ impl App {
             .column(Column::initial(160.0).at_least(60.0))
             .column(Column::initial(45.0))
             .column(Column::initial(70.0))
-            .column(Column::initial(70.0))
+            .column(Column::initial(115.0))
             .column(Column::initial(120.0))
             .column(Column::initial(120.0))
             .column(Column::initial(130.0))
@@ -651,7 +651,14 @@ impl App {
                         row.col(|ui| { ui.label(berat_label(p.berat_gr)); });
                         row.col(|ui| {
                             if sisa[i] < p.berat_gr - 1e-9 {
-                                ui.colored_label(egui::Color32::from_rgb(120, 200, 120), berat_label(sisa[i]));
+                                // ada yang terjual: tampilkan sisa buah + berat
+                                let unit = p.berat_gr / p.jml.max(1) as f64;
+                                let n = (sisa[i] / unit).round() as i64;
+                                let n = n.clamp(0, p.jml);
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(120, 200, 120),
+                                    format!("{n} buah · {}", berat_label(sisa[i])),
+                                );
                             } else {
                                 ui.label(berat_label(sisa[i]));
                             }
