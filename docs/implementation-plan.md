@@ -7,7 +7,7 @@ Setiap item punya status: `todo` | `in-progress` | `done` | `dropped`.
 
 | # | Item | Rilis | Estimasi | Status |
 |---|------|-------|----------|--------|
-| 1 | Lokasi DB: default folder data per-platform + user bisa pilih folder | v0.4.0 | ½–1 hari | todo |
+| 1 | Lokasi DB: default folder data per-platform + user bisa pilih folder | v0.4.0 | ½–1 hari | done (kode, commit 95d88ea; menunggu tag rilis v0.4.0) |
 | 2 | Emas multi-brand: Galeri24 & UBS | v1.0.0 | 4–6 hari | todo |
 
 Urutan pengerjaan: **1 → 2**. Item 1 rilis kecil dulu (quick win + validasi CI); item 2 bump major ke v1.0.0 karena perubahan skema DB bersifat breaking (DB baru tidak bisa dibuka versi lama) dan perubahan arsitektural besar.
@@ -19,11 +19,13 @@ Urutan pengerjaan: **1 → 2**. Item 1 rilis kecil dulu (quick win + validasi CI
 Detail desain: [design/lokasi-db.md](design/lokasi-db.md)
 
 Langkah:
-1. [ ] Crate `directories` untuk folder data per-platform (Linux `~/.local/share/RaksaEmas/`, Windows `%APPDATA%\RaksaEmas\`, macOS `~/Library/Application Support/RaksaEmas/`).
-2. [ ] File konfigurasi terpisah (folder data di folder config platform, mis. `~/.config/raksaemas/config.toml`) menyimpan folder pilihan user. Tidak bisa di dalam DB (chicken-and-egg).
-3. [ ] UI pilih **folder** (bukan file; crate `rfd`) — nama file DB dikunci.
-4. [ ] Migrasi sekali saat upgrade: deteksi DB lama di home folder, tawarkan pindah otomatis; jaga permission 0600.
-5. [ ] Backup, restore, dan halaman Tentang ikut path baru.
+1. [x] Crate `directories` untuk folder data per-platform (Linux `~/.local/share/RaksaEmas/`, Windows `%APPDATA%\RaksaEmas\`, macOS `~/Library/Application Support/RaksaEmas/`).
+2. [x] File konfigurasi terpisah: `<folder config platform>/RaksaEmas/config` (teks polos: satu baris path folder). Tidak bisa di dalam DB (chicken-and-egg).
+3. [x] UI pilih **folder** (bukan file; `rfd::FileDialog::pick_folder`) di modal Tentang — nama file DB dikunci `raksaemas.db`; lokasi baru berlaku setelah restart.
+4. [x] Migrasi sekali saat upgrade: salin DB lama `~/emas-app.db` ke lokasi baru (hanya bila belum ada config & target belum ada); file lama tidak dihapus; permission 0600 dijaga.
+5. [x] Backup, restore, dan halaman Tentang ikut path baru (`Db` menyimpan path sesi).
+
+Implementasi: commit `95d88ea` · test: `migrasi_lokasi_dari_home` (db.rs).
 
 **Keputusan (2026-12-29):** nama file DB diganti menjadi `raksaemas.db`; migrasi mendeteksi nama lama (`emas-app.db`).
 

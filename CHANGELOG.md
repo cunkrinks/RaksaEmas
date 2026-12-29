@@ -6,7 +6,13 @@ Konvensi rilis: setiap kali men-tag versi baru, pindahkan isi **[Unreleased]** k
 
 ## [Unreleased]
 
-- (kosong)
+### Diubah
+- **Lokasi database pindah ke folder data per-platform** (crate `directories`):
+  - Linux `~/.local/share/RaksaEmas/raksaemas.db` · Windows `%APPDATA%\RaksaEmas\` · macOS `~/Library/Application Support/RaksaEmas/`
+  - nama file DB: `emas-app.db` → `raksaemas.db`
+  - migrasi otomatis sekali saat startup: DB lama dari home folder disalin ke lokasi baru (file lama tidak dihapus)
+- **Ganti folder database**: tombol baru di modal Tentang — pilih folder, file database disalin ke sana, berlaku setelah restart; folder pilihan tersimpan di config platform
+- Folder config hilang/tidak bisa diakses → fallback ke folder default dengan peringatan (tidak crash)
 
 ## [0.3.0] - 2026-12-29
 
