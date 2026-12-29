@@ -48,6 +48,16 @@ fn berat_label(w: f64) -> String {
     format!("{} gr", fmt_num(w))
 }
 
+const BULAN_ID: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
+];
+
+/// Tanggal dalam format Indonesia pendek: "29 Des 2026"
+fn tgl_id(d: chrono::NaiveDate) -> String {
+    use chrono::Datelike;
+    format!("{} {} {}", d.day(), BULAN_ID[d.month0() as usize], d.year())
+}
+
 struct FormState {
     id: Option<i64>,
     tanggal: jiff::civil::Date,
@@ -190,12 +200,16 @@ impl App {
         });
     }
 
-    /// harga buyback/gram terbaru: hasil scrape hari ini, kalau tidak ada pakai history
-    fn buyback_now(&self) -> Option<f64> {
-        self.prices
-            .as_ref()
-            .map(|p| p.buyback_per_gram)
-            .or_else(|| self.db().prices().last().map(|p| p.buyback_pergram))
+    /// harga buyback/gram terbaru + tanggal sumbernya
+    /// (hasil scrape sesi ini dianggap hari ini, kalau tidak ada pakai history)
+    fn buyback_now(&self) -> Option<(f64, chrono::NaiveDate)> {
+        if let Some(p) = &self.prices {
+            return Some((p.buyback_per_gram, Local::now().date_naive()));
+        }
+        self.db()
+            .prices()
+            .last()
+            .map(|p| (p.buyback_pergram, p.date))
     }
 
     fn check_fetch(&mut self) {
@@ -325,7 +339,10 @@ impl App {
 
     fn ui_inventaris(&mut self, ui: &mut egui::Ui) {
         let purchases = self.db().purchases();
-        let buyback = self.buyback_now();
+        let (buyback, tgl_harga) = match self.buyback_now() {
+            Some((b, t)) => (Some(b), Some(t)),
+            None => (None, None),
+        };
 
         // ringkasan
         let total_beli: f64 = purchases.iter().map(|p| p.harga_beli).sum();
@@ -356,6 +373,24 @@ impl App {
                 summary_card(ui, "Zakat 2,5% (haul)", buyback.map(|_| idr(aset_haul * ZAKAT)).unwrap_or("-".into()));
                 if buyback.is_none() {
                     ui.colored_label(egui::Color32::GOLD, "belum ada harga buyback — buka tab Harga Hari Ini lalu Ambil Harga");
+                } else if let Some(tgl) = tgl_harga {
+                    let umur = (Local::now().date_naive() - tgl).num_days().max(0);
+                    if umur > 1 {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(255, 160, 0),
+                            format!(
+                                "⚠ Harga buyback: {}{} ({} hari lalu) — perbarui di tab Harga Hari Ini",
+                                idr(buyback.unwrap()),
+                                "/gram",
+                                umur
+                            ),
+                        );
+                    } else {
+                        ui.colored_label(
+                            egui::Color32::GRAY,
+                            format!("Harga buyback: {}{} — {}", idr(buyback.unwrap()), "/gram", tgl_id(tgl)),
+                        );
+                    }
                 }
             });
         });
