@@ -75,33 +75,57 @@ struct FormState {
 struct SaleFormState {
     id: Option<i64>,
     tanggal: jiff::civil::Date,
+    /// indeks lot pembelian asal (wajib pilih)
+    lot: Option<usize>,
     berat: String,
     harga: String, // total uang diterima (Rp)
     error: String,
 }
 
-/// Alokasi FIFO penjualan ke lot pembelian (lot tertua dulu).
-/// Mengembalikan (sisa berat per pembelian, biaya pokok per penjualan,
-/// true jika ada penjualan melebihi stok).
-fn fifo_alloc(purchases: &[Purchase], sales: &[Sale]) -> (Vec<f64>, Vec<f64>, bool) {
+/// Sisa berat per lot pembelian + biaya pokok per penjualan.
+/// Penjualan yang tertaut lot (purchase_id) mengambil dari lot itu dengan
+/// harga pokok lot tersebut; penjualan tanpa tautan (lama) memakan sisa stok
+/// secara FIFO (lot tertua dulu). Sisa di-clamp ≥ 0; oversold = true bila
+/// ada penjualan melebihi yang tersedia.
+fn alokasi_penjualan(purchases: &[Purchase], sales: &[Sale]) -> (Vec<f64>, Vec<f64>, bool) {
+    let idx_lot = |pid: i64| purchases.iter().position(|p| p.id == pid);
     let mut sisa: Vec<f64> = purchases.iter().map(|p| p.berat_gr).collect();
-    let mut biaya = Vec::with_capacity(sales.len());
     let mut oversold = false;
-    for s in sales {
-        let mut butuh = s.berat_gr;
-        let mut cost = 0.0;
-        for (i, p) in purchases.iter().enumerate() {
-            if butuh <= 1e-9 {
-                break;
+
+    // tahap 1: kurangi lot tertaut lebih dulu
+    for s in sales.iter().filter(|s| s.purchase_id.is_some()) {
+        if let Some(i) = s.purchase_id.and_then(idx_lot) {
+            sisa[i] -= s.berat_gr;
+            if sisa[i] < -1e-9 {
+                oversold = true;
+                sisa[i] = 0.0;
             }
-            let ambil = sisa[i].min(butuh);
-            cost += ambil * p.harga_beli / p.berat_gr;
-            sisa[i] -= ambil;
-            butuh -= ambil;
         }
-        if butuh > 1e-9 {
-            oversold = true;
-        }
+    }
+
+    let mut biaya = Vec::with_capacity(sales.len());
+    for s in sales {
+        let cost = match s.purchase_id.and_then(idx_lot) {
+            Some(i) => s.berat_gr * purchases[i].harga_beli / purchases[i].berat_gr,
+            None => {
+                // fallback FIFO atas sisa stok
+                let mut butuh = s.berat_gr;
+                let mut cost = 0.0;
+                for (i, p) in purchases.iter().enumerate() {
+                    if butuh <= 1e-9 {
+                        break;
+                    }
+                    let ambil = sisa[i].min(butuh);
+                    cost += ambil * p.harga_beli / p.berat_gr;
+                    sisa[i] -= ambil;
+                    butuh -= ambil;
+                }
+                if butuh > 1e-9 {
+                    oversold = true;
+                }
+                cost
+            }
+        };
         biaya.push(cost);
     }
     (sisa, biaya, oversold)
@@ -387,10 +411,10 @@ impl App {
         };
 
         let sales = self.db().sales();
-        let (sisa, biaya_jual, oversold) = fifo_alloc(&purchases, &sales);
+        let (sisa, biaya_jual, oversold) = alokasi_penjualan(&purchases, &sales);
         let realized: f64 = sales.iter().zip(&biaya_jual).map(|(s, c)| s.harga_jual - c).sum();
 
-        // ringkasan (nilai aset memakai berat SETELAH dikurangi penjualan, FIFO)
+        // ringkasan (nilai aset memakai berat SETELAH dikurangi penjualan)
         let total_beli: f64 = purchases.iter().map(|p| p.harga_beli).sum();
         let total_berat: f64 = purchases.iter().map(|p| p.berat_gr).sum();
         let total_aset: f64 = buyback
@@ -691,12 +715,12 @@ impl App {
     fn ui_penjualan(&mut self, ui: &mut egui::Ui) {
         let purchases = self.db().purchases();
         let sales = self.db().sales();
-        let (sisa, biaya_jual, oversold) = fifo_alloc(&purchases, &sales);
+        let (sisa, biaya_jual, oversold) = alokasi_penjualan(&purchases, &sales);
 
         let total_gr: f64 = sales.iter().map(|s| s.berat_gr).sum();
         let total_rupiah: f64 = sales.iter().map(|s| s.harga_jual).sum();
         let realized: f64 = sales.iter().zip(&biaya_jual).map(|(s, c)| s.harga_jual - c).sum();
-        let stok_sisa: f64 = purchases.iter().map(|p| p.berat_gr).sum::<f64>() - total_gr;
+        let stok_sisa: f64 = sisa.iter().sum();
 
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -718,6 +742,7 @@ impl App {
             self.sale_form = Some(SaleFormState {
                 id: None,
                 tanggal: jiff::civil::Date::strptime("%Y-%m-%d", &Local::now().date_naive().format("%Y-%m-%d").to_string()).unwrap(),
+                lot: None,
                 berat: String::new(),
                 harga: String::new(),
                 error: String::new(),
@@ -743,6 +768,7 @@ impl App {
                     .resizable(true)
                     .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
                     .column(Column::auto().at_least(85.0))
+                    .column(Column::auto().at_least(180.0))
                     .column(Column::initial(80.0))
                     .column(Column::initial(130.0))
                     .column(Column::initial(120.0))
@@ -750,7 +776,7 @@ impl App {
                     .column(Column::initial(120.0))
                     .column(Column::initial(110.0))
                     .header(22.0, |mut header| {
-                        for t in ["Tanggal", "Berat", "Harga Jual", "Jual/gr", "Biaya Pokok (FIFO)", "Laba/Rugi", "Aksi"] {
+                        for t in ["Tanggal", "Lot Asal", "Berat", "Harga Jual", "Jual/gr", "Biaya Pokok", "Laba/Rugi", "Aksi"] {
                             header.col(|ui| { ui.strong(t); });
                         }
                     })
@@ -758,6 +784,15 @@ impl App {
                         for (i, s) in sales.iter().enumerate() {
                             body.row(20.0, |mut row| {
                                 row.col(|ui| { ui.label(s.tanggal.format("%Y-%m-%d").to_string()); });
+                                row.col(|ui| {
+                                    match s.purchase_id.and_then(|pid| purchases.iter().position(|p| p.id == pid)) {
+                                        Some(k) => {
+                                            let p = &purchases[k];
+                                            ui.label(format!("{} · {}", p.tanggal.format("%Y-%m-%d"), p.jenis));
+                                        }
+                                        None => { ui.weak("(FIFO)"); }
+                                    }
+                                });
                                 row.col(|ui| { ui.label(berat_label(s.berat_gr)); });
                                 row.col(|ui| { ui.label(idr(s.harga_jual)); });
                                 row.col(|ui| { ui.label(idr(s.harga_jual / s.berat_gr)); });
@@ -792,6 +827,7 @@ impl App {
                 self.sale_form = Some(SaleFormState {
                     id: Some(s.id),
                     tanggal: jiff::civil::Date::strptime("%Y-%m-%d", &s.tanggal.format("%Y-%m-%d").to_string()).unwrap_or_else(|_| jiff::civil::Date::strptime("%Y-%m-%d", &Local::now().date_naive().format("%Y-%m-%d").to_string()).unwrap()),
+                    lot: s.purchase_id.and_then(|pid| purchases.iter().position(|p| p.id == pid)),
                     berat: fmt_num(s.berat_gr),
                     harga: format!("{:.0}", s.harga_jual),
                     error: String::new(),
@@ -813,17 +849,59 @@ impl App {
                 }
             });
         }
-        // `sisa` dipakai di tab Inventaris; di sini cukup untuk deteksi oversold
-        let _ = &sisa;
     }
 
     /// Mengembalikan `true` jika form penjualan harus ditutup (Simpan sukses / Batal).
     fn ui_sale_form(&mut self, ui: &mut egui::Ui, form: &mut SaleFormState) -> bool {
         let mut close = false;
+        let purchases = self.db().purchases();
+        // sisa per lot, di luar penjualan yang sedang diedit
+        let mut sisa_lots: Vec<f64> = purchases.iter().map(|p| p.berat_gr).collect();
+        for s in self.db().sales().iter().filter(|s| Some(s.id) != form.id) {
+            if let Some(pid) = s.purchase_id {
+                if let Some(i) = purchases.iter().position(|p| p.id == pid) {
+                    sisa_lots[i] -= s.berat_gr;
+                }
+            }
+        }
+        let sisa_lots: Vec<f64> = sisa_lots.iter().map(|x| x.max(0.0)).collect();
+        let opts: Vec<usize> = (0..purchases.len()).filter(|&i| sisa_lots[i] > 1e-9).collect();
+
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.strong(form.id.map(|i| format!("Edit Penjualan #{i}")).unwrap_or("Tambah Penjualan".into()));
 
             ui.add(DatePickerButton::new(&mut form.tanggal));
+
+            // pilihan lot asal (wajib)
+            if opts.is_empty() {
+                ui.colored_label(egui::Color32::GOLD, "tidak ada stok tersisa — catat pembelian dulu di tab Inventaris");
+            } else {
+                // auto-pilih lot pertama yang masih bersisa bila belum/valid
+                if !form.lot.map(|l| opts.contains(&l)).unwrap_or(false) {
+                    form.lot = opts.first().copied();
+                }
+                let sisa_teks = form.lot.map(|l| fmt_num(sisa_lots[l])).unwrap_or_default();
+                let label = form.lot
+                    .and_then(|l| purchases.get(l))
+                    .map(|p| {
+                        let v = if p.varian.is_empty() { String::new() } else { format!(" ({})", p.varian) };
+                        format!("{} · {}{} — sisa {} gr", p.tanggal.format("%Y-%m-%d"), p.jenis, v, sisa_teks)
+                    })
+                    .unwrap_or_else(|| "(pilih lot)".into());
+                egui::ComboBox::from_id_salt("lot_asal")
+                    .selected_text(label)
+                    .show_ui(ui, |ui| {
+                        for &l in &opts {
+                            let p = &purchases[l];
+                            ui.selectable_value(
+                                &mut form.lot,
+                                Some(l),
+                                format!("{} · {} · sisa {} gr", p.tanggal.format("%Y-%m-%d"), p.jenis, fmt_num(sisa_lots[l])),
+                            );
+                        }
+                    });
+            }
+
             ui.horizontal(|ui| {
                 ui.label("Berat terjual (gr)");
                 ui.text_edit_singleline(&mut form.berat);
@@ -833,14 +911,6 @@ impl App {
                 ui.text_edit_singleline(&mut form.harga);
             });
 
-            // stok tersedia = total pembelian - penjualan lain (kecuali yang sedang diedit)
-            let stok = self.db().purchases().iter().map(|p| p.berat_gr).sum::<f64>()
-                - self.db().sales().iter()
-                    .filter(|s| Some(s.id) != form.id)
-                    .map(|s| s.berat_gr)
-                    .sum::<f64>();
-            ui.colored_label(egui::Color32::GRAY, format!("Stok tersedia: {} gr", fmt_num(stok)));
-
             if !form.error.is_empty() {
                 ui.colored_label(egui::Color32::RED, &form.error);
             }
@@ -849,13 +919,16 @@ impl App {
                     let tanggal = NaiveDate::parse_from_str(&form.tanggal.to_string(), "%Y-%m-%d");
                     let berat = form.berat.trim().replace(',', ".").parse::<f64>();
                     let harga = form.harga.trim().replace('.', "").replace(',', "").parse::<f64>();
+                    let lot_valid = form.lot.map(|l| l < purchases.len()).unwrap_or(false);
                     match (tanggal, berat, harga) {
-                        (Ok(t), Ok(b), Ok(h)) if b > 0.0 && h > 0.0 && b <= stok + 1e-9 => {
+                        (Ok(t), Ok(b), Ok(h)) if b > 0.0 && h > 0.0 && lot_valid && b <= sisa_lots[form.lot.unwrap()] + 1e-9 => {
+                            let pid = purchases[form.lot.unwrap()].id;
                             let s = Sale {
                                 id: form.id.unwrap_or(0),
                                 tanggal: t,
                                 berat_gr: b,
                                 harga_jual: h,
+                                purchase_id: Some(pid),
                             };
                             let res = match form.id {
                                 Some(_) => self.db_mut().update_sale(&s),
@@ -869,8 +942,8 @@ impl App {
                                 Err(e) => form.error = format!("gagal simpan: {e}"),
                             }
                         }
-                        (Ok(_), Ok(b), _) if b > stok + 1e-9 => {
-                            form.error = format!("melebihi stok (tersedia {} gr)", fmt_num(stok))
+                        (Ok(_), Ok(b), _) if lot_valid && b > sisa_lots[form.lot.unwrap()] + 1e-9 => {
+                            form.error = format!("melebihi sisa lot terpilih ({} gr)", fmt_num(sisa_lots[form.lot.unwrap()]))
                         }
                         _ => form.error = "berat & harga tidak valid (keduanya > 0)".into(),
                     }
@@ -1210,10 +1283,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fifo_alloc_dan_oversold() {
+    fn alokasi_penjualan_dan_tautan_lot() {
         use chrono::NaiveDate;
-        let lot = |t: NaiveDate, berat: f64, harga: f64| Purchase {
-            id: 0,
+        let lot = |id: i64, t: NaiveDate, berat: f64, harga: f64| Purchase {
+            id,
             tanggal: t,
             jenis: String::new(),
             varian: String::new(),
@@ -1221,33 +1294,48 @@ mod tests {
             berat_gr: berat,
             harga_beli: harga,
         };
+        let t1 = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
         let purchases = vec![
-            lot(NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(), 25.0, 25_000_000.0),
-            lot(NaiveDate::from_ymd_opt(2025, 6, 1).unwrap(), 25.0, 30_000_000.0),
+            lot(1, t1, 25.0, 25_000_000.0),              // @1jt/gr
+            lot(2, NaiveDate::from_ymd_opt(2025, 6, 1).unwrap(), 25.0, 30_000_000.0), // @1,2jt/gr
         ];
-        // jual 30gr:habis lot1 (25gr@1jt/gr) + 5gr lot2 (@1,2jt/gr) = 31jt
+
+        // penjualan tertaut lot 2: 10gr -> biaya pokok 10 x 1,2jt = 12jt
         let sales = vec![Sale {
             id: 1,
-            tanggal: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
-            berat_gr: 30.0,
-            harga_jual: 40_000_000.0,
+            tanggal: t1,
+            berat_gr: 10.0,
+            harga_jual: 20_000_000.0,
+            purchase_id: Some(2),
         }];
-        let (sisa, biaya, oversold) = fifo_alloc(&purchases, &sales);
+        let (sisa, biaya, oversold) = alokasi_penjualan(&purchases, &sales);
         assert!(!oversold);
-        assert_eq!(sisa[0], 0.0);
-        assert!((sisa[1] - 20.0).abs() < 1e-9);
-        assert!((biaya[0] - 31_000_000.0).abs() < 1e-6);
+        assert_eq!(sisa[0], 25.0);
+        assert!((sisa[1] - 15.0).abs() < 1e-9);
+        assert!((biaya[0] - 12_000_000.0).abs() < 1e-6);
+
+        // penjualan tanpa tautan (lama) -> FIFO atas sisa: 25gr@1jt + 5gr@1,2jt = 31jt
+        let sales2 = vec![
+            Sale { id: 1, tanggal: t1, berat_gr: 10.0, harga_jual: 20_000_000.0, purchase_id: Some(2) },
+            Sale { id: 2, tanggal: t1, berat_gr: 30.0, harga_jual: 40_000_000.0, purchase_id: None },
+        ];
+        let (sisa2, biaya2, oversold2) = alokasi_penjualan(&purchases, &sales2);
+        assert!(!oversold2);
+        assert!((biaya2[1] - 31_000_000.0).abs() < 1e-6);
+        assert_eq!(sisa2[0], 0.0);
+        assert!((sisa2[1] - 10.0).abs() < 1e-9);
 
         // oversold: jual 100gr dari stok 50gr -> biaya tetap semua stok, flag aktif
-        let sales2 = vec![Sale {
+        let sales3 = vec![Sale {
             id: 1,
-            tanggal: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            tanggal: t1,
             berat_gr: 100.0,
             harga_jual: 1.0,
+            purchase_id: None,
         }];
-        let (_, biaya2, oversold2) = fifo_alloc(&purchases, &sales2);
-        assert!(oversold2);
-        assert!((biaya2[0] - 55_000_000.0).abs() < 1e-6);
+        let (_, biaya3, oversold3) = alokasi_penjualan(&purchases, &sales3);
+        assert!(oversold3);
+        assert!((biaya3[0] - 55_000_000.0).abs() < 1e-6);
     }
 
     #[test]

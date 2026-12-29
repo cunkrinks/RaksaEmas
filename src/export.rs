@@ -134,6 +134,7 @@ mod tests {
             tanggal: NaiveDate::from_ymd_opt(2026, 2, 1).unwrap(),
             berat_gr: 10.0,
             harga_jual: 23_000_000.0,
+            purchase_id: Some(1),
         }];
         let biaya = vec![10_785_000.0];
         let prices = vec![PricePoint {

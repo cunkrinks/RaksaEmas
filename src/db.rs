@@ -16,6 +16,8 @@ pub struct Sale {
     pub tanggal: NaiveDate,
     pub berat_gr: f64,
     pub harga_jual: f64, // total uang yang diterima saat menjual
+    /// lot pembelian asal (NULL = tidak tertaut, biaya pokok via FIFO)
+    pub purchase_id: Option<i64>,
 }
 
 pub struct PricePoint {
@@ -188,6 +190,16 @@ impl Db {
                 buyback_pergram REAL NOT NULL
             );",
         )?;
+        // migrasi database lama: tambahkan purchase_id di sales bila belum ada
+        let ada_pid: bool = {
+            let mut stmt = conn.prepare("PRAGMA table_info(sales)")?;
+            stmt.query_map([], |row| row.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .any(|n| n == "purchase_id")
+        };
+        if !ada_pid {
+            conn.execute_batch("ALTER TABLE sales ADD COLUMN purchase_id INTEGER")?;
+        }
         // migrasi database lama: tambahkan kolom jml bila belum ada
         let ada_jml: bool = {
             let mut stmt = conn.prepare("PRAGMA table_info(purchases)")?;
@@ -248,6 +260,8 @@ impl Db {
     }
 
     pub fn delete_purchase(&mut self, id: i64) -> Result<(), rusqlite::Error> {
+        // lepas tautan penjualan ke lot ini (biaya pokoknya jatuh ke fallback FIFO)
+        self.conn.execute("UPDATE sales SET purchase_id=NULL WHERE purchase_id=?", params![id])?;
         self.conn.execute("DELETE FROM purchases WHERE id=?", params![id])?;
         Ok(())
     }
@@ -275,16 +289,16 @@ impl Db {
 
     pub fn add_sale(&mut self, s: &Sale) -> Result<(), rusqlite::Error> {
         self.conn.execute(
-            "INSERT INTO sales (tanggal, berat_gr, harga_jual) VALUES (?,?,?)",
-            params![s.tanggal.format("%Y-%m-%d").to_string(), s.berat_gr, s.harga_jual],
+            "INSERT INTO sales (tanggal, berat_gr, harga_jual, purchase_id) VALUES (?,?,?,?)",
+            params![s.tanggal.format("%Y-%m-%d").to_string(), s.berat_gr, s.harga_jual, s.purchase_id],
         )?;
         Ok(())
     }
 
     pub fn update_sale(&mut self, s: &Sale) -> Result<(), rusqlite::Error> {
         self.conn.execute(
-            "UPDATE sales SET tanggal=?, berat_gr=?, harga_jual=? WHERE id=?",
-            params![s.tanggal.format("%Y-%m-%d").to_string(), s.berat_gr, s.harga_jual, s.id],
+            "UPDATE sales SET tanggal=?, berat_gr=?, harga_jual=?, purchase_id=? WHERE id=?",
+            params![s.tanggal.format("%Y-%m-%d").to_string(), s.berat_gr, s.harga_jual, s.purchase_id, s.id],
         )?;
         Ok(())
     }
@@ -297,7 +311,7 @@ impl Db {
     pub fn sales(&self) -> Vec<Sale> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, tanggal, berat_gr, harga_jual FROM sales ORDER BY tanggal, id")
+            .prepare("SELECT id, tanggal, berat_gr, harga_jual, purchase_id FROM sales ORDER BY tanggal, id")
             .unwrap();
         stmt.query_map([], |row| {
             Ok(Sale {
@@ -305,6 +319,7 @@ impl Db {
                 tanggal: NaiveDate::parse_from_str(&row.get::<_, String>(1)?, "%Y-%m-%d").unwrap_or_default(),
                 berat_gr: row.get(2)?,
                 harga_jual: row.get(3)?,
+                purchase_id: row.get(4)?,
             })
         })
         .unwrap()
@@ -414,6 +429,7 @@ mod tests {
             tanggal: NaiveDate::from_ymd_opt(2026, 2, 1).unwrap(),
             berat_gr: 10.0,
             harga_jual: 23_000_000.0,
+            purchase_id: Some(1),
         })
         .unwrap();
         assert_eq!(db.purchases().len(), 1);
