@@ -11,6 +11,13 @@ pub struct Purchase {
     pub harga_beli: f64, // total harga beli (sudah termasuk pajak, sesuai Excel)
 }
 
+pub struct Sale {
+    pub id: i64,
+    pub tanggal: NaiveDate,
+    pub berat_gr: f64,
+    pub harga_jual: f64, // total uang yang diterima saat menjual
+}
+
 pub struct PricePoint {
     pub date: NaiveDate,
     pub beli_pergram: f64,
@@ -168,6 +175,12 @@ impl Db {
                 berat_gr REAL NOT NULL,
                 harga_beli REAL NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS sales (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tanggal TEXT NOT NULL,
+                berat_gr REAL NOT NULL,
+                harga_jual REAL NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS jenis (nama TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS price_history (
                 date TEXT PRIMARY KEY,
@@ -260,6 +273,45 @@ impl Db {
         .collect()
     }
 
+    pub fn add_sale(&mut self, s: &Sale) -> Result<(), rusqlite::Error> {
+        self.conn.execute(
+            "INSERT INTO sales (tanggal, berat_gr, harga_jual) VALUES (?,?,?)",
+            params![s.tanggal.format("%Y-%m-%d").to_string(), s.berat_gr, s.harga_jual],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_sale(&mut self, s: &Sale) -> Result<(), rusqlite::Error> {
+        self.conn.execute(
+            "UPDATE sales SET tanggal=?, berat_gr=?, harga_jual=? WHERE id=?",
+            params![s.tanggal.format("%Y-%m-%d").to_string(), s.berat_gr, s.harga_jual, s.id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_sale(&mut self, id: i64) -> Result<(), rusqlite::Error> {
+        self.conn.execute("DELETE FROM sales WHERE id=?", params![id])?;
+        Ok(())
+    }
+
+    pub fn sales(&self) -> Vec<Sale> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, tanggal, berat_gr, harga_jual FROM sales ORDER BY tanggal, id")
+            .unwrap();
+        stmt.query_map([], |row| {
+            Ok(Sale {
+                id: row.get(0)?,
+                tanggal: NaiveDate::parse_from_str(&row.get::<_, String>(1)?, "%Y-%m-%d").unwrap_or_default(),
+                berat_gr: row.get(2)?,
+                harga_jual: row.get(3)?,
+            })
+        })
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect()
+    }
+
     pub fn jenis_list(&self) -> Vec<String> {
         let mut stmt = self.conn.prepare("SELECT nama FROM jenis ORDER BY rowid").unwrap();
         stmt.query_map([], |row| row.get::<_, String>(0))
@@ -301,9 +353,10 @@ impl Db {
         Ok(())
     }
 
-    /// Kosongkan semua data pembelian & riwayat harga (daftar jenis tetap).
+    /// Kosongkan semua data pembelian, penjualan & riwayat harga (daftar jenis tetap).
     pub fn reset(&self) -> Result<(), rusqlite::Error> {
         self.conn.execute("DELETE FROM purchases", [])?;
+        self.conn.execute("DELETE FROM sales", [])?;
         self.conn.execute("DELETE FROM price_history", [])?;
         Ok(())
     }
@@ -356,8 +409,16 @@ mod tests {
         })
         .unwrap();
         db.save_price(NaiveDate::from_ymd_opt(2026, 1, 5).unwrap(), 2_521_288.0, 2_371_000.0);
+        db.add_sale(&Sale {
+            id: 0,
+            tanggal: NaiveDate::from_ymd_opt(2026, 2, 1).unwrap(),
+            berat_gr: 10.0,
+            harga_jual: 23_000_000.0,
+        })
+        .unwrap();
         assert_eq!(db.purchases().len(), 1);
         assert_eq!(db.prices().len(), 1);
+        assert_eq!(db.sales().len(), 1);
 
         // backup
         let backup = tmp.join("backup.db");
@@ -367,12 +428,14 @@ mod tests {
         db.reset().unwrap();
         assert!(db.purchases().is_empty());
         assert!(db.prices().is_empty());
+        assert!(db.sales().is_empty());
 
         // pulihkan dari backup -> data kembali
         db.restore_from(backup.to_str().unwrap()).unwrap();
         assert_eq!(db.purchases().len(), 1);
         assert_eq!(db.prices().len(), 1);
         assert_eq!(db.purchases()[0].jml, 5);
+        assert_eq!(db.sales().len(), 1);
 
         // restore dari file bukan backup -> ditolak
         let sampah = tmp.join("sampah.txt");

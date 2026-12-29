@@ -1,9 +1,10 @@
 mod db;
 mod excel;
+mod export;
 mod scraper;
 
 use chrono::{Local, NaiveDate};
-use db::{Db, DbFile, PricePoint, Purchase};
+use db::{Db, DbFile, PricePoint, Purchase, Sale};
 use eframe::egui;
 use egui_extras::{Column, DatePickerButton, TableBuilder};
 use scraper::ScrapedPrices;
@@ -71,6 +72,41 @@ struct FormState {
     error: String,
 }
 
+struct SaleFormState {
+    id: Option<i64>,
+    tanggal: jiff::civil::Date,
+    berat: String,
+    harga: String, // total uang diterima (Rp)
+    error: String,
+}
+
+/// Alokasi FIFO penjualan ke lot pembelian (lot tertua dulu).
+/// Mengembalikan (sisa berat per pembelian, biaya pokok per penjualan,
+/// true jika ada penjualan melebihi stok).
+fn fifo_alloc(purchases: &[Purchase], sales: &[Sale]) -> (Vec<f64>, Vec<f64>, bool) {
+    let mut sisa: Vec<f64> = purchases.iter().map(|p| p.berat_gr).collect();
+    let mut biaya = Vec::with_capacity(sales.len());
+    let mut oversold = false;
+    for s in sales {
+        let mut butuh = s.berat_gr;
+        let mut cost = 0.0;
+        for (i, p) in purchases.iter().enumerate() {
+            if butuh <= 1e-9 {
+                break;
+            }
+            let ambil = sisa[i].min(butuh);
+            cost += ambil * p.harga_beli / p.berat_gr;
+            sisa[i] -= ambil;
+            butuh -= ambil;
+        }
+        if butuh > 1e-9 {
+            oversold = true;
+        }
+        biaya.push(cost);
+    }
+    (sisa, biaya, oversold)
+}
+
 enum FetchState {
     Idle,
     Fetching,
@@ -101,7 +137,9 @@ struct App {
     last_fetch: Option<std::time::Instant>,
     status: String,
     form: Option<FormState>,
+    sale_form: Option<SaleFormState>,
     confirm_delete: Option<i64>,
+    confirm_delete_sale: Option<i64>,
     confirm_reset: bool,
     pending_restore: Option<String>,
 }
@@ -126,7 +164,9 @@ impl App {
             last_fetch: None,
             status: format!("Database: {}", Db::path().display()),
             form: None,
+            sale_form: None,
             confirm_delete: None,
+            confirm_delete_sale: None,
             confirm_reset: false,
             pending_restore: None,
         }
@@ -248,7 +288,7 @@ impl eframe::App for App {
         // auto-refresh saat tab "Harga Hari Ini" dibuka (maks. sekali per jam)
         if self.tab != self.prev_tab {
             self.prev_tab = self.tab;
-            if self.tab == 1 {
+            if self.tab == 2 {
                 let perlu = match self.last_fetch {
                     None => true,
                     Some(t) => t.elapsed().as_secs() >= 3600,
@@ -262,8 +302,9 @@ impl eframe::App for App {
         egui::Panel::top("tabs").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.tab, 0, "📦 Inventaris");
-                ui.selectable_value(&mut self.tab, 1, "💰 Harga Hari Ini");
-                ui.selectable_value(&mut self.tab, 2, "📈 Riwayat Harga");
+                ui.selectable_value(&mut self.tab, 1, "💸 Penjualan");
+                ui.selectable_value(&mut self.tab, 2, "💰 Harga Hari Ini");
+                ui.selectable_value(&mut self.tab, 3, "📈 Riwayat Harga");
                 ui.separator();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(egui::RichText::new(&self.status).small().weak());
@@ -273,7 +314,8 @@ impl eframe::App for App {
 
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
             0 => self.ui_inventaris(ui),
-            1 => self.ui_harga_hari_ini(ui),
+            1 => self.ui_penjualan(ui),
+            2 => self.ui_harga_hari_ini(ui),
             _ => self.ui_riwayat(ui),
         });
     }
@@ -344,20 +386,27 @@ impl App {
             None => (None, None),
         };
 
-        // ringkasan
+        let sales = self.db().sales();
+        let (sisa, biaya_jual, oversold) = fifo_alloc(&purchases, &sales);
+        let realized: f64 = sales.iter().zip(&biaya_jual).map(|(s, c)| s.harga_jual - c).sum();
+
+        // ringkasan (nilai aset memakai berat SETELAH dikurangi penjualan, FIFO)
         let total_beli: f64 = purchases.iter().map(|p| p.harga_beli).sum();
         let total_berat: f64 = purchases.iter().map(|p| p.berat_gr).sum();
-        let total_aset: f64 = buyback.map(|b| purchases.iter().map(|p| jual_bersih(p.berat_gr, b)).sum()).unwrap_or(0.0);
-        let profit = total_aset - total_beli;
-        let ret = if total_beli > 0.0 { total_aset / total_beli } else { 0.0 };
-        // aset yang sudah masuk haul (pembelian berumur ≥ 1 tahun)
+        let total_aset: f64 = buyback
+            .map(|b| purchases.iter().zip(&sisa).map(|(p, s)| jual_bersih(*s, b)).sum())
+            .unwrap_or(0.0);
+        let profit = total_aset + realized - total_beli;
+        let ret = if total_beli > 0.0 { (total_aset + realized) / total_beli } else { 0.0 };
+        // aset yang sudah masuk haul (sisa pembelian berumur ≥ 1 tahun)
         let hari_ini = Local::now().date_naive();
         let aset_haul: f64 = buyback
             .map(|b| {
                 purchases
                     .iter()
-                    .filter(|p| (hari_ini - p.tanggal).num_days() >= 365)
-                    .map(|p| jual_bersih(p.berat_gr, b))
+                    .zip(&sisa)
+                    .filter(|(p, _)| (hari_ini - p.tanggal).num_days() >= 365)
+                    .map(|(p, s)| jual_bersih(*s, b))
                     .sum()
             })
             .unwrap_or(0.0);
@@ -367,6 +416,7 @@ impl App {
                 summary_card(ui, "Total Pengeluaran", idr(total_beli));
                 summary_card(ui, "Total Berat", format!("{} gr", fmt_num(total_berat)));
                 summary_card(ui, "Aset (harga buyback)", buyback.map(|_| idr(total_aset)).unwrap_or("-".into()));
+                summary_card(ui, "Laba Terealisasi", idr(realized));
                 summary_card(ui, "Profit", idr(profit));
                 summary_card(ui, "Return", format!("{:.1}x", ret));
                 summary_card(ui, "Aset Haul (≥ 1 thn)", buyback.map(|_| idr(aset_haul)).unwrap_or("-".into()));
@@ -424,6 +474,25 @@ impl App {
                     }
                 }
             }
+            if ui.button("📤 Ekspor Excel").clicked() {
+                let nama = format!("raksaemas-laporan-{}.xlsx", Local::now().date_naive().format("%Y-%m-%d"));
+                if let Some(file) = rfd::FileDialog::new()
+                    .set_file_name(&nama)
+                    .add_filter("Excel", &["xlsx"])
+                    .save_file()
+                {
+                    match export::write_xlsx(
+                        &file.display().to_string(),
+                        &purchases,
+                        &sales,
+                        &biaya_jual,
+                        &self.db().prices(),
+                    ) {
+                        Ok(msg) => self.status = msg,
+                        Err(e) => self.status = format!("Ekspor gagal: {e}"),
+                    }
+                }
+            }
             ui.separator();
             if ui.button("💾 Backup DB").clicked() {
                 let nama = format!("raksaemas-backup-{}.db", Local::now().date_naive().format("%Y-%m-%d"));
@@ -472,7 +541,7 @@ impl App {
         if self.confirm_reset {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.colored_label(egui::Color32::RED, "Reset database? Semua pembelian & riwayat harga akan dihapus. Disarankan backup dulu.");
+                ui.colored_label(egui::Color32::RED, "Reset database? Semua pembelian, penjualan & riwayat harga akan dihapus. Disarankan backup dulu.");
                 if ui.button("Ya, reset").clicked() {
                     match self.db().reset() {
                         Ok(()) => self.status = "Database dikosongkan.".into(),
@@ -495,6 +564,13 @@ impl App {
         }
         self.form = form;
 
+        if oversold {
+            ui.colored_label(
+                egui::Color32::RED,
+                "⚠ Ada catatan penjualan melebihi total stok pembelian — periksa tab Penjualan",
+            );
+        }
+
         ui.add_space(6.0);
         let mut action: Option<(&Purchase, bool)> = None; // (purchase, hapus?)
         // scroll horizontal: tabel lebih lebar dari window
@@ -510,6 +586,7 @@ impl App {
             .column(Column::initial(160.0).at_least(60.0))
             .column(Column::initial(45.0))
             .column(Column::initial(70.0))
+            .column(Column::initial(70.0))
             .column(Column::initial(120.0))
             .column(Column::initial(120.0))
             .column(Column::initial(130.0))
@@ -517,21 +594,28 @@ impl App {
             .column(Column::initial(60.0))
             .column(Column::initial(110.0))
             .header(22.0, |mut header| {
-                for t in ["Tanggal", "Jenis", "Varian", "Jml", "Berat", "Harga Beli", "Beli/gr", "Jual Hari Ini", "Profit", "Haul", "Aksi"] {
+                for t in ["Tanggal", "Jenis", "Varian", "Jml", "Berat", "Sisa", "Harga Beli", "Beli/gr", "Jual Hari Ini", "Profit", "Haul", "Aksi"] {
                     header.col(|ui| { ui.strong(t); });
                 }
             })
             .body(|mut body| {
-                for p in purchases.iter() {
+                for (i, p) in purchases.iter().enumerate() {
                     body.row(20.0, |mut row| {
                         row.col(|ui| { ui.label(p.tanggal.format("%Y-%m-%d").to_string()); });
                         row.col(|ui| { ui.label(&p.jenis); });
                         row.col(|ui| { ui.label(&p.varian); });
                         row.col(|ui| { ui.label(p.jml.to_string()); });
                         row.col(|ui| { ui.label(berat_label(p.berat_gr)); });
+                        row.col(|ui| {
+                            if sisa[i] < p.berat_gr - 1e-9 {
+                                ui.colored_label(egui::Color32::from_rgb(120, 200, 120), berat_label(sisa[i]));
+                            } else {
+                                ui.label(berat_label(sisa[i]));
+                            }
+                        });
                         row.col(|ui| { ui.label(idr(p.harga_beli)); });
                         row.col(|ui| { ui.label(idr(p.harga_beli / p.berat_gr)); });
-                        let jual = buyback.map(|b| jual_bersih(p.berat_gr, b));
+                        let jual = buyback.map(|b| jual_bersih(sisa[i], b));
                         row.col(|ui| {
                             match jual {
                                 Some(j) => { ui.label(idr(j)); }
@@ -540,7 +624,9 @@ impl App {
                         });
                         row.col(|ui| {
                             if let Some(j) = jual {
-                                let pr = j - p.harga_beli;
+                                // profit atas berat yang MASIH dipegang (biaya pokok proporsional)
+                                let biaya_sisa = sisa[i] * p.harga_beli / p.berat_gr;
+                                let pr = j - biaya_sisa;
                                 if pr >= 0.0 {
                                     ui.colored_label(egui::Color32::LIGHT_GREEN, format!("+{}", idr(pr)));
                                 } else {
@@ -600,6 +686,201 @@ impl App {
                 }
             });
         }
+    }
+
+    fn ui_penjualan(&mut self, ui: &mut egui::Ui) {
+        let purchases = self.db().purchases();
+        let sales = self.db().sales();
+        let (sisa, biaya_jual, oversold) = fifo_alloc(&purchases, &sales);
+
+        let total_gr: f64 = sales.iter().map(|s| s.berat_gr).sum();
+        let total_rupiah: f64 = sales.iter().map(|s| s.harga_jual).sum();
+        let realized: f64 = sales.iter().zip(&biaya_jual).map(|(s, c)| s.harga_jual - c).sum();
+        let stok_sisa: f64 = purchases.iter().map(|p| p.berat_gr).sum::<f64>() - total_gr;
+
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                summary_card(ui, "Total Terjual", format!("{} gr", fmt_num(total_gr)));
+                summary_card(ui, "Total Diterima", idr(total_rupiah));
+                summary_card(ui, "Laba Terealisasi (FIFO)", idr(realized));
+                summary_card(ui, "Sisa Stok", format!("{} gr", fmt_num(stok_sisa.max(0.0))));
+            });
+        });
+        if oversold {
+            ui.colored_label(
+                egui::Color32::RED,
+                "⚠ Ada penjualan melebihi total stok pembelian — berat yang tidak berasal dari lot mana pun tidak dihitung dalam biaya pokok",
+            );
+        }
+
+        ui.add_space(6.0);
+        if ui.button("➕ Tambah Penjualan").clicked() {
+            self.sale_form = Some(SaleFormState {
+                id: None,
+                tanggal: jiff::civil::Date::strptime("%Y-%m-%d", &Local::now().date_naive().format("%Y-%m-%d").to_string()).unwrap(),
+                berat: String::new(),
+                harga: String::new(),
+                error: String::new(),
+            });
+        }
+
+        // form tambah/edit penjualan
+        let mut form = self.sale_form.take();
+        if let Some(f) = &mut form {
+            if self.ui_sale_form(ui, f) {
+                form = None;
+            }
+        }
+        self.sale_form = form;
+
+        ui.add_space(6.0);
+        let mut action: Option<(i64, bool)> = None; // (sale id, hapus?)
+        egui::ScrollArea::horizontal()
+            .id_salt("penjualan_hscroll")
+            .show(ui, |ui| {
+                TableBuilder::new(ui)
+                    .striped(true)
+                    .resizable(true)
+                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                    .column(Column::auto().at_least(85.0))
+                    .column(Column::initial(80.0))
+                    .column(Column::initial(130.0))
+                    .column(Column::initial(120.0))
+                    .column(Column::initial(130.0))
+                    .column(Column::initial(120.0))
+                    .column(Column::initial(110.0))
+                    .header(22.0, |mut header| {
+                        for t in ["Tanggal", "Berat", "Harga Jual", "Jual/gr", "Biaya Pokok (FIFO)", "Laba/Rugi", "Aksi"] {
+                            header.col(|ui| { ui.strong(t); });
+                        }
+                    })
+                    .body(|mut body| {
+                        for (i, s) in sales.iter().enumerate() {
+                            body.row(20.0, |mut row| {
+                                row.col(|ui| { ui.label(s.tanggal.format("%Y-%m-%d").to_string()); });
+                                row.col(|ui| { ui.label(berat_label(s.berat_gr)); });
+                                row.col(|ui| { ui.label(idr(s.harga_jual)); });
+                                row.col(|ui| { ui.label(idr(s.harga_jual / s.berat_gr)); });
+                                row.col(|ui| { ui.label(idr(biaya_jual[i])); });
+                                row.col(|ui| {
+                                    let pr = s.harga_jual - biaya_jual[i];
+                                    if pr >= 0.0 {
+                                        ui.colored_label(egui::Color32::LIGHT_GREEN, format!("+{}", idr(pr)));
+                                    } else {
+                                        ui.colored_label(egui::Color32::LIGHT_RED, format!("-{}", idr(-pr)));
+                                    }
+                                });
+                                row.col(|ui| {
+                                    ui.horizontal(|ui| {
+                                        if ui.small_button("✏️").clicked() {
+                                            action = Some((s.id, false));
+                                        }
+                                        if ui.small_button("🗑").clicked() {
+                                            action = Some((s.id, true));
+                                        }
+                                    });
+                                });
+                            });
+                        }
+                    });
+            });
+
+        if let Some((id, hapus)) = action {
+            if hapus {
+                self.confirm_delete_sale = Some(id);
+            } else if let Some(s) = sales.iter().find(|s| s.id == id) {
+                self.sale_form = Some(SaleFormState {
+                    id: Some(s.id),
+                    tanggal: jiff::civil::Date::strptime("%Y-%m-%d", &s.tanggal.format("%Y-%m-%d").to_string()).unwrap_or_else(|_| jiff::civil::Date::strptime("%Y-%m-%d", &Local::now().date_naive().format("%Y-%m-%d").to_string()).unwrap()),
+                    berat: fmt_num(s.berat_gr),
+                    harga: format!("{:.0}", s.harga_jual),
+                    error: String::new(),
+                });
+            }
+        }
+
+        if let Some(id) = self.confirm_delete_sale {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.colored_label(egui::Color32::RED, format!("Hapus penjualan #{id}?"));
+                if ui.button("Ya, hapus").clicked() {
+                    let _ = self.db_mut().delete_sale(id);
+                    self.confirm_delete_sale = None;
+                    self.status = format!("Penjualan #{id} dihapus.");
+                }
+                if ui.button("Batal").clicked() {
+                    self.confirm_delete_sale = None;
+                }
+            });
+        }
+        // `sisa` dipakai di tab Inventaris; di sini cukup untuk deteksi oversold
+        let _ = &sisa;
+    }
+
+    /// Mengembalikan `true` jika form penjualan harus ditutup (Simpan sukses / Batal).
+    fn ui_sale_form(&mut self, ui: &mut egui::Ui, form: &mut SaleFormState) -> bool {
+        let mut close = false;
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.strong(form.id.map(|i| format!("Edit Penjualan #{i}")).unwrap_or("Tambah Penjualan".into()));
+
+            ui.add(DatePickerButton::new(&mut form.tanggal));
+            ui.horizontal(|ui| {
+                ui.label("Berat terjual (gr)");
+                ui.text_edit_singleline(&mut form.berat);
+            });
+            ui.horizontal(|ui| {
+                ui.label("Uang diterima (Rp)");
+                ui.text_edit_singleline(&mut form.harga);
+            });
+
+            // stok tersedia = total pembelian - penjualan lain (kecuali yang sedang diedit)
+            let stok = self.db().purchases().iter().map(|p| p.berat_gr).sum::<f64>()
+                - self.db().sales().iter()
+                    .filter(|s| Some(s.id) != form.id)
+                    .map(|s| s.berat_gr)
+                    .sum::<f64>();
+            ui.colored_label(egui::Color32::GRAY, format!("Stok tersedia: {} gr", fmt_num(stok)));
+
+            if !form.error.is_empty() {
+                ui.colored_label(egui::Color32::RED, &form.error);
+            }
+            ui.horizontal(|ui| {
+                if ui.button("💾 Simpan").clicked() {
+                    let tanggal = NaiveDate::parse_from_str(&form.tanggal.to_string(), "%Y-%m-%d");
+                    let berat = form.berat.trim().replace(',', ".").parse::<f64>();
+                    let harga = form.harga.trim().replace('.', "").replace(',', "").parse::<f64>();
+                    match (tanggal, berat, harga) {
+                        (Ok(t), Ok(b), Ok(h)) if b > 0.0 && h > 0.0 && b <= stok + 1e-9 => {
+                            let s = Sale {
+                                id: form.id.unwrap_or(0),
+                                tanggal: t,
+                                berat_gr: b,
+                                harga_jual: h,
+                            };
+                            let res = match form.id {
+                                Some(_) => self.db_mut().update_sale(&s),
+                                None => self.db_mut().add_sale(&s),
+                            };
+                            match res {
+                                Ok(()) => {
+                                    self.status = "Penjualan tersimpan.".into();
+                                    close = true;
+                                }
+                                Err(e) => form.error = format!("gagal simpan: {e}"),
+                            }
+                        }
+                        (Ok(_), Ok(b), _) if b > stok + 1e-9 => {
+                            form.error = format!("melebihi stok (tersedia {} gr)", fmt_num(stok))
+                        }
+                        _ => form.error = "berat & harga tidak valid (keduanya > 0)".into(),
+                    }
+                }
+                if ui.button("Batal").clicked() {
+                    close = true;
+                }
+            });
+        });
+        close
     }
 
     /// Mengembalikan `true` jika form harus ditutup (Simpan sukses / Batal).
@@ -926,6 +1207,49 @@ pub static TEST_HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn fifo_alloc_dan_oversold() {
+        use chrono::NaiveDate;
+        let lot = |t: NaiveDate, berat: f64, harga: f64| Purchase {
+            id: 0,
+            tanggal: t,
+            jenis: String::new(),
+            varian: String::new(),
+            jml: 1,
+            berat_gr: berat,
+            harga_beli: harga,
+        };
+        let purchases = vec![
+            lot(NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(), 25.0, 25_000_000.0),
+            lot(NaiveDate::from_ymd_opt(2025, 6, 1).unwrap(), 25.0, 30_000_000.0),
+        ];
+        // jual 30gr:habis lot1 (25gr@1jt/gr) + 5gr lot2 (@1,2jt/gr) = 31jt
+        let sales = vec![Sale {
+            id: 1,
+            tanggal: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            berat_gr: 30.0,
+            harga_jual: 40_000_000.0,
+        }];
+        let (sisa, biaya, oversold) = fifo_alloc(&purchases, &sales);
+        assert!(!oversold);
+        assert_eq!(sisa[0], 0.0);
+        assert!((sisa[1] - 20.0).abs() < 1e-9);
+        assert!((biaya[0] - 31_000_000.0).abs() < 1e-6);
+
+        // oversold: jual 100gr dari stok 50gr -> biaya tetap semua stok, flag aktif
+        let sales2 = vec![Sale {
+            id: 1,
+            tanggal: NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            berat_gr: 100.0,
+            harga_jual: 1.0,
+        }];
+        let (_, biaya2, oversold2) = fifo_alloc(&purchases, &sales2);
+        assert!(oversold2);
+        assert!((biaya2[0] - 55_000_000.0).abs() < 1e-6);
+    }
+
     #[test]
     fn idr_memisahkan_ribuan() {
         assert_eq!(super::idr(23_712_000.0), "Rp 23.712.000");
