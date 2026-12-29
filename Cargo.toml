@@ -1,11 +1,12 @@
 [package]
 name = "raksaemas"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 
 [dependencies]
 calamine = { version = "0.41", features = ["chrono"] }
 chrono = "0.4.46"
+directories = "5"
 eframe = "0.38.1"
 egui_extras = { version = "0.38.1", features = ["datepicker"] }
 egui_plot = "0.39.0"

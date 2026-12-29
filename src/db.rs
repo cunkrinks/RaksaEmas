@@ -30,21 +30,92 @@ pub struct Db {
     conn: Connection,
     /// password sesi ini (hanya di memori, untuk buka ulang setelah restore)
     key: String,
+    /// lokasi file DB saat koneksi ini dibuka (backup/restore pakai ini)
+    path: std::path::PathBuf,
 }
 
-fn db_path() -> std::path::PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    std::path::PathBuf::from(home).join("emas-app.db")
+pub const NAMA_DB: &str = "raksaemas.db";
+
+/// Folder default per-platform (mis. ~/.local/share/RaksaEmas di Linux).
+pub fn folder_default() -> Option<std::path::PathBuf> {
+    directories::BaseDirs::new().map(|b| b.data_dir().join("RaksaEmas"))
+}
+
+/// File config berisi folder DB pilihan user (folder config platform).
+fn config_path() -> Option<std::path::PathBuf> {
+    directories::BaseDirs::new().map(|b| b.config_dir().join("RaksaEmas").join("config"))
+}
+
+fn baca_config() -> Option<std::path::PathBuf> {
+    let teks = std::fs::read_to_string(config_path()?).ok()?;
+    let folder = teks.trim();
+    if folder.is_empty() {
+        None
+    } else {
+        Some(std::path::PathBuf::from(folder))
+    }
+}
+
+/// Simpan folder DB pilihan user ke file config (teks polos: satu baris path).
+pub fn tulis_config(folder: &std::path::Path) -> Result<(), String> {
+    let cfg = config_path().ok_or("folder config tidak dikenali di OS ini")?;
+    if let Some(dir) = cfg.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("gagal buat folder config: {e}"))?;
+    }
+    std::fs::write(&cfg, folder.display().to_string()).map_err(|e| format!("gagal menyimpan config: {e}"))
+}
+
+/// Folder database aktif: folder dari config bila masih ada, kalau tidak
+/// fallback ke default platform (jangan crash kalau folder hilang).
+pub fn folder_db() -> std::path::PathBuf {
+    if let Some(f) = baca_config() {
+        if f.is_dir() {
+            return f;
+        }
+    }
+    folder_default().unwrap_or_else(|| ".".into())
+}
+
+/// true bila folder dari config tidak bisa diakses (untuk peringatan di UI).
+pub fn folder_config_hilang() -> bool {
+    baca_config().is_some_and(|f| !f.is_dir())
+}
+
+pub fn db_path() -> std::path::PathBuf {
+    folder_db().join(NAMA_DB)
+}
+
+/// Migrasi sekali saat startup: salin DB lama dari home folder ke lokasi baru.
+/// Hanya jalan kalau belum ada config (first run setelah upgrade) dan file lama
+/// ada tapi yang baru belum. File lama tidak dihapus (jadi backup alami).
+pub fn migrasi_lokasi() -> Option<String> {
+    let cfg = config_path()?;
+    if cfg.exists() {
+        return None; // migrasi sudah dilakukan / user sudah pernah pilih folder
+    }
+    let legacy = std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join("emas-app.db"))?;
+    if !legacy.is_file() {
+        return None;
+    }
+    let target = db_path();
+    if target.exists() {
+        return None; // user sudah pindah sendiri
+    }
+    std::fs::create_dir_all(target.parent()?).ok()?;
+    std::fs::copy(&legacy, &target).ok()?;
+    kunci_permission(&target);
+    let _ = tulis_config(&folder_db()); // penanda: migrasi tidak diulang
+    Some(format!("database lama dipindahkan ke {}", target.display()))
 }
 
 /// Kunci permission file agar hanya user ini yang bisa baca/tulis (Unix).
 #[cfg(unix)]
-fn kunci_permission(path: &std::path::Path) {
+pub fn kunci_permission(path: &std::path::Path) {
     use std::os::unix::fs::PermissionsExt;
     let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
 }
 #[cfg(not(unix))]
-fn kunci_permission(_path: &std::path::Path) {}
+pub fn kunci_permission(_path: &std::path::Path) {}
 
 /// Kondisi file database di disk.
 #[derive(PartialEq, Clone, Copy, Debug)]
@@ -88,7 +159,8 @@ pub fn buat_baru(key: &str) -> Result<Db, String> {
 /// Migrasi database polos lama ke terenkripsi: baca data lama, tulis ke file
 /// baru dengan password, verifikasi jumlah baris, lalu timpa file lama.
 pub fn migrasi_ke_enkripsi(key: &str) -> Result<Db, String> {
-    let lama = Connection::open(db_path()).map_err(|e| format!("gagal buka DB lama: {e}"))?;
+    let path = db_path();
+    let lama = Connection::open(&path).map_err(|e| format!("gagal buka DB lama: {e}"))?;
     let mut data: Vec<Vec<Vec<rusqlite::types::Value>>> = Vec::new();
     for q in [
         "SELECT id, tanggal, jenis, varian, jml, berat_gr, harga_beli FROM purchases",
@@ -119,7 +191,7 @@ pub fn migrasi_ke_enkripsi(key: &str) -> Result<Db, String> {
         .collect();
 
     // timpa dengan DB baru terenkripsi
-    std::fs::remove_file(db_path()).map_err(|e| format!("gagal hapus DB lama: {e}"))?;
+    std::fs::remove_file(&path).map_err(|e| format!("gagal hapus DB lama: {e}"))?;
     let mut db = Db::open(key)?;
     {
         let conn = &mut db.conn;
@@ -146,24 +218,29 @@ pub fn migrasi_ke_enkripsi(key: &str) -> Result<Db, String> {
             "migrasi gagal verifikasi (lama {jumlah_lama:?} vs baru {jumlah_baru:?})"
         ));
     }
-    kunci_permission(&db_path());
+    kunci_permission(&path);
     Ok(db)
 }
 
 impl Db {
     /// Buka (atau buat) database terenkripsi dengan password.
     pub fn open(key: &str) -> Result<Self, String> {
-        let conn = Connection::open(db_path()).map_err(|e| e.to_string())?;
+        let path = db_path();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("gagal buat folder database: {e}"))?;
+        }
+        let conn = Connection::open(&path).map_err(|e| e.to_string())?;
         conn.pragma_update(None, "key", key).map_err(|e| e.to_string())?;
         // verifikasi password: sqlite_master selalu ada; key salah membuat
         // SQLCipher gagal membaca skema, sehingga prepare gagal
         conn.prepare("SELECT count(*) FROM sqlite_master")
             .map_err(|_| String::from("password salah atau file rusak"))?;
         Self::siapkan(&conn).map_err(|e| e.to_string())?;
-        kunci_permission(&db_path());
+        kunci_permission(&path);
         Ok(Self {
             conn,
             key: key.to_string(),
+            path,
         })
     }
 
@@ -239,8 +316,8 @@ impl Db {
         Ok(())
     }
 
-    pub fn path() -> std::path::PathBuf {
-        db_path()
+    pub fn path(&self) -> std::path::PathBuf {
+        self.path.clone()
     }
 
     pub fn add_purchase(&mut self, p: &Purchase) -> Result<(), rusqlite::Error> {
@@ -342,7 +419,7 @@ impl Db {
 
     /// Salin database ke file backup.
     pub fn backup_to(&self, dest: &str) -> Result<(), String> {
-        std::fs::copy(db_path(), dest)
+        std::fs::copy(&self.path, dest)
             .map_err(|e| format!("gagal membuat backup: {e}"))?;
         Ok(())
     }
@@ -357,13 +434,13 @@ impl Db {
         }
         // ganti koneksi sementara, timpa file, buka lagi dengan password sesi ini
         self.conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
-        std::fs::copy(src, db_path()).map_err(|e| format!("gagal menimpa database: {e}"))?;
-        let conn = Connection::open(db_path()).map_err(|e| e.to_string())?;
+        std::fs::copy(src, &self.path).map_err(|e| format!("gagal menimpa database: {e}"))?;
+        let conn = Connection::open(&self.path).map_err(|e| e.to_string())?;
         conn.pragma_update(None, "key", &self.key)
             .map_err(|e| e.to_string())?;
         conn.prepare("SELECT count(*) FROM purchases")
             .map_err(|_| String::from("password sesi ini tidak cocok dengan backup (butuh restart app & password backup)"))?;
-        kunci_permission(&db_path());
+        kunci_permission(&self.path);
         self.conn = conn;
         Ok(())
     }
@@ -403,6 +480,43 @@ impl Db {
 mod tests {
     use super::*;
     use chrono::NaiveDate;
+
+    #[test]
+    fn migrasi_lokasi_dari_home() {
+        let _lock = crate::TEST_HOME_LOCK.lock().unwrap();
+        let tmp = std::env::temp_dir().join("emas-app-test-migrasi");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        unsafe { std::env::set_var("HOME", &tmp) };
+
+        // DB lama di home folder (file polos berisi byte acak)
+        let lama = tmp.join("emas-app.db");
+        std::fs::write(&lama, b"isi database lama").unwrap();
+
+        // migrasi pertama: sukses, file tujuan disalin, config ditulis
+        let pesan = migrasi_lokasi();
+        assert!(pesan.is_some());
+        let tujuan = db_path();
+        assert_eq!(std::fs::read(&tujuan).unwrap(), b"isi database lama");
+        assert!(tmp.join(".config").join("RaksaEmas").join("config").is_file());
+        // file lama tidak dihapus
+        assert!(lama.is_file());
+
+        // migrasi kedua: tidak terulang (config sudah ada)
+        assert!(migrasi_lokasi().is_none());
+
+        // folder pilihan user dihormati
+        let folder_lain = tmp.join("folder-ku");
+        std::fs::create_dir_all(&folder_lain).unwrap();
+        tulis_config(&folder_lain).unwrap();
+        assert_eq!(folder_db(), folder_lain);
+        assert_eq!(db_path(), folder_lain.join(NAMA_DB));
+
+        // folder config hilang -> fallback default, tanpa panic
+        std::fs::remove_dir_all(&folder_lain).unwrap();
+        assert!(folder_config_hilang());
+        assert_eq!(folder_db(), folder_default().unwrap());
+    }
 
     #[test]
     fn backup_reset_restore() {
@@ -473,6 +587,7 @@ mod tests_enkripsi {
 
         // 1. buat DB POLOS manual (seperti versi lama)
         let path = db_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let c = Connection::open(&path).unwrap();
         c.execute_batch(
             "CREATE TABLE purchases (id INTEGER PRIMARY KEY AUTOINCREMENT, tanggal TEXT NOT NULL, jenis TEXT NOT NULL, varian TEXT NOT NULL DEFAULT '', berat_gr REAL NOT NULL, harga_beli REAL NOT NULL, jml INTEGER NOT NULL DEFAULT 1);

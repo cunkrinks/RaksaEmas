@@ -186,12 +186,20 @@ struct App {
     confirm_delete_sale: Option<i64>,
     confirm_reset: bool,
     pending_restore: Option<String>,
+    /// pesan migrasi lokasi DB dari home folder (ditampilkan sekali setelah auth)
+    migrasi_pesan: Option<String>,
 }
 
 impl App {
     /// Mulai dengan layar auth; DB baru dibuka setelah password benar.
     fn baru() -> Self {
+        let migrasi = db::migrasi_lokasi();
         let kondisi = db::deteksi_file();
+        let mut status = String::new();
+        if db::folder_config_hilang() {
+            status.push_str("⚠ folder database dari config tidak bisa diakses; pakai folder default. ");
+        }
+        status.push_str(&format!("Database: {}", db::db_path().display()));
         Self {
             layar: Layar::Auth,
             db: None,
@@ -206,7 +214,7 @@ impl App {
             fetch_state: FetchState::Idle,
             fetch_rx: None,
             last_fetch: None,
-            status: format!("Database: {}", Db::path().display()),
+            status,
             form: None,
             sale_form: None,
             show_about: false,
@@ -214,6 +222,7 @@ impl App {
             confirm_delete_sale: None,
             confirm_reset: false,
             pending_restore: None,
+            migrasi_pesan: migrasi,
         }
     }
 
@@ -256,12 +265,40 @@ impl App {
                     DbFile::Terenkripsi => "Selamat datang kembali!",
                 };
                 self.status = ket.into();
+                if let Some(m) = self.migrasi_pesan.take() {
+                    let s = std::mem::take(&mut self.status);
+                    self.status = format!("{m}. {s}");
+                }
                 self.password.clear();
                 self.password2.clear();
             }
             Err(e) => {
                 self.auth_error = e;
             }
+        }
+    }
+
+    /// Ganti folder database: salin file yang aktif ke folder baru + simpan config.
+    /// Lokasi baru berlaku setelah restart aplikasi; file lama dibiarkan apa adanya.
+    fn ganti_folder_db(&mut self, folder: std::path::PathBuf) {
+        let tujuan = folder.join(db::NAMA_DB);
+        if tujuan.exists() {
+            self.status = "⚠ sudah ada database di folder itu; pilih folder lain.".into();
+            return;
+        }
+        if std::fs::create_dir_all(&folder).is_err() {
+            self.status = "⚠ folder tidak bisa diakses/dibuat.".into();
+            return;
+        }
+        let lama = db::db_path();
+        if lama.exists() && std::fs::copy(&lama, &tujuan).is_err() {
+            self.status = "⚠ gagal menyalin database.".into();
+            return;
+        }
+        db::kunci_permission(&tujuan);
+        match db::tulis_config(&folder) {
+            Ok(()) => self.status = format!("folder database diubah ke {}. Restart aplikasi untuk memakai lokasi baru.", folder.display()),
+            Err(e) => self.status = format!("⚠ {e}"),
         }
     }
 
@@ -370,7 +407,7 @@ impl eframe::App for App {
         // modal "Tentang" (About)
         if self.show_about {
             let ctx = ui.ctx().clone();
-            let db_path = Db::path().display().to_string();
+            let db_path = self.db().path().display().to_string();
             let mut open = true;
             let mut tutup = false;
             egui::Window::new("ℹ️ Tentang RaksaEmas")
@@ -394,6 +431,15 @@ impl eframe::App for App {
                     ui.add_space(8.0);
                     ui.strong("ℹ️ Teknis");
                     ui.label(format!("Dibuat dengan Rust + egui. Database: {db_path}"));
+                    if ui
+                        .button("📁 Ubah folder database...")
+                        .on_hover_text("Pindahkan file database ke folder lain, lalu restart aplikasi")
+                        .clicked()
+                    {
+                        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                            self.ganti_folder_db(folder);
+                        }
+                    }
                     ui.label("Icon: batangan emas + grafik hijau (AI-generated).");
                     ui.label("Lisensi: MIT — lihat file LICENSE di repo.");
                     ui.add_space(4.0);
