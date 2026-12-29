@@ -371,28 +371,29 @@ impl App {
                 summary_card(ui, "Return", format!("{:.1}x", ret));
                 summary_card(ui, "Aset Haul (≥ 1 thn)", buyback.map(|_| idr(aset_haul)).unwrap_or("-".into()));
                 summary_card(ui, "Zakat 2,5% (haul)", buyback.map(|_| idr(aset_haul * ZAKAT)).unwrap_or("-".into()));
-                if buyback.is_none() {
-                    ui.colored_label(egui::Color32::GOLD, "belum ada harga buyback — buka tab Harga Hari Ini lalu Ambil Harga");
-                } else if let Some(tgl) = tgl_harga {
-                    let umur = (Local::now().date_naive() - tgl).num_days().max(0);
-                    if umur > 1 {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(255, 160, 0),
-                            format!(
-                                "⚠ Harga buyback: {}{} ({} hari lalu) — perbarui di tab Harga Hari Ini",
-                                idr(buyback.unwrap()),
-                                "/gram",
-                                umur
-                            ),
-                        );
-                    } else {
-                        ui.colored_label(
-                            egui::Color32::GRAY,
-                            format!("Harga buyback: {}{} — {}", idr(buyback.unwrap()), "/gram", tgl_id(tgl)),
-                        );
-                    }
-                }
             });
+            ui.add_space(4.0);
+            if buyback.is_none() {
+                ui.colored_label(egui::Color32::GOLD, "belum ada harga buyback — buka tab Harga Hari Ini lalu Ambil Harga");
+            } else if let Some(tgl) = tgl_harga {
+                let umur = (Local::now().date_naive() - tgl).num_days().max(0);
+                if umur > 1 {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(255, 160, 0),
+                        format!(
+                            "⚠ Harga buyback: {}{} ({} hari lalu) — perbarui di tab Harga Hari Ini",
+                            idr(buyback.unwrap()),
+                            "/gram",
+                            umur
+                        ),
+                    );
+                } else {
+                    ui.colored_label(
+                        egui::Color32::GRAY,
+                        format!("Harga buyback: {}{} — {}", idr(buyback.unwrap()), "/gram", tgl_id(tgl)),
+                    );
+                }
+            }
         });
         ui.add_space(6.0);
 
