@@ -45,12 +45,12 @@ nama binary (WM_CLASS di X11 = argv[0], di Wayland = app_id winit).
 
 | Tab | Penjelasan |
 |---|---|
-| 📦 Inventaris | Daftar pembelian (nilai aset, profit & zakat otomatis dikurangi berat yang sudah terjual — alokasi FIFO) (tanggal, jenis, varian, **jumlah**, berat total, harga beli). Otomatis menghitung harga jual hari ini (buyback, setelah pajak 1,5% ≥10 jt & admin 10 rb), profit, return, dan haul. Ringkasan: total pengeluaran, total aset, aset haul, zakat 2,5% (haul). Tambah/edit/hapus dengan date picker + dropdown jenis (bisa tambah jenis baru), dan **Impor dari Excel** (`antam.xlsx` lama: sheet `Inventory` + `Harga History`). |
+| 📦 Inventaris | Daftar pembelian (nilai aset, profit & zakat otomatis dikurangi berat yang sudah terjual — alokasi FIFO) (tanggal, jenis, varian, **jumlah**, berat total, harga beli). Otomatis menghitung harga jual hari ini (buyback, setelah pajak 1,5% ≥10 jt & admin 10 rb), profit, return, dan haul. Ringkasan: total pengeluaran, total aset, aset haul, zakat 2,5% (haul). Tambah/edit/hapus dengan date picker + dropdown jenis (bisa tambah jenis baru), dan **Migrasi dari Excel lama** (format `antam.xlsx` pribadi: sheet `Inventory` + `Harga History` — bukan format hasil Ekspor Excel). |
 | 💸 Penjualan | Catat penjualan emas (tanggal, berat, uang diterima). Laba/rugi per transaksi dihitung FIFO dari lot pembelian; stok tersedia divalidasi saat input; ringkasan total terjual, uang diterima, laba terealisasi, sisa stok. Tombol **Ekspor Excel** di tab Inventaris menghasilkan laporan .xlsx (Ringkasan/Pembelian/Penjualan/Harga). |
 | 💰 Harga Hari Ini | **Auto-refresh saat tab dibuka** (maks. 1x/jam) + tombol **Ambil Harga dari Web** — mengambil harga Antam per gramasi + buyback dari https://harga-emas.org dengan timeout 15 detik (pesan jelas saat offline). Bisa disimpan ke riwayat. |
 | 📈 Riwayat Harga | Grafik + tabel harga beli/gram dan buyback/gram per hari. Sumbu X = tanggal nyata; tampilan awal 12 bulan terakhir s/d hari ini; zoom dimatikan; geser hanya horizontal (kanan mentok hari ini, kiri mentok data tertua); sumbu Y otomatis pas ke semua data. |
 
-Manajemen data (tab Inventaris): **Impor dari Excel**, **Backup DB** (salin ke file .db), **Pulihkan dari Backup** (timpa data saat ini, dengan konfirmasi), dan **Reset DB** (kosongkan pembelian & riwayat, dengan konfirmasi).
+Manajemen data (tab Inventaris): **Migrasi dari Excel lama** (hanya untuk format antam.xlsx pribadi — laporan hasil Ekspor tidak bisa diimpor; gunakan Backup DB untuk memindahkan data), **Backup DB** (salin ke file .db), **Pulihkan dari Backup** (timpa data saat ini, dengan konfirmasi), dan **Reset DB** (kosongkan pembelian & riwayat, dengan konfirmasi).
 
 ## Rumus (menyesuaikan Excel)
 

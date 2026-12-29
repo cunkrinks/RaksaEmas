@@ -463,14 +463,14 @@ impl App {
                     error: String::new(),
                 });
             }
-            if ui.button("📥 Impor dari Excel (.xlsx)").clicked() {
+            if ui.button("📥 Migrasi dari Excel lama").clicked() {
                 if let Some(file) = rfd::FileDialog::new()
                     .add_filter("Excel", &["xlsx", "xls"])
                     .pick_file()
                 {
                     match excel::import_xlsx(&file.display().to_string(), self.db_mut()) {
                         Ok(msg) => self.status = msg,
-                        Err(e) => self.status = format!("Impor gagal: {e}"),
+                        Err(e) => self.status = format!("Migrasi gagal: {e}"),
                     }
                 }
             }
