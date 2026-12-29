@@ -531,7 +531,7 @@ impl App {
         let total_beli: f64 = purchases.iter().map(|p| p.harga_beli).sum();
         let total_berat: f64 = purchases.iter().map(|p| p.berat_gr).sum();
         let total_aset: f64 = buyback
-            .map(|b| purchases.iter().zip(&sisa).map(|(p, s)| jual_bersih(*s, b)).sum())
+            .map(|b| purchases.iter().zip(&sisa).map(|(_, s)| jual_bersih(*s, b)).sum())
             .unwrap_or(0.0);
         let profit = total_aset + realized - total_beli;
         let ret = if total_beli > 0.0 { (total_aset + realized) / total_beli } else { 0.0 };
@@ -543,7 +543,7 @@ impl App {
                     .iter()
                     .zip(&sisa)
                     .filter(|(p, _)| (hari_ini - p.tanggal).num_days() >= 365)
-                    .map(|(p, s)| jual_bersih(*s, b))
+                    .map(|(_, s)| jual_bersih(*s, b))
                     .sum()
             })
             .unwrap_or(0.0);
