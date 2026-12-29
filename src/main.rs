@@ -181,6 +181,7 @@ struct App {
     status: String,
     form: Option<FormState>,
     sale_form: Option<SaleFormState>,
+    show_about: bool,
     confirm_delete: Option<i64>,
     confirm_delete_sale: Option<i64>,
     confirm_reset: bool,
@@ -208,6 +209,7 @@ impl App {
             status: format!("Database: {}", Db::path().display()),
             form: None,
             sale_form: None,
+            show_about: false,
             confirm_delete: None,
             confirm_delete_sale: None,
             confirm_reset: false,
@@ -351,6 +353,9 @@ impl eframe::App for App {
                 ui.separator();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(egui::RichText::new(&self.status).small().weak());
+                    if ui.button("ℹ️").on_hover_text("Tentang aplikasi").clicked() {
+                        self.show_about = true;
+                    }
                 });
             });
         });
@@ -361,6 +366,46 @@ impl eframe::App for App {
             2 => self.ui_harga_hari_ini(ui),
             _ => self.ui_riwayat(ui),
         });
+
+        // modal "Tentang" (About)
+        if self.show_about {
+            let ctx = ui.ctx().clone();
+            let db_path = Db::path().display().to_string();
+            let mut open = true;
+            let mut tutup = false;
+            egui::Window::new("ℹ️ Tentang RaksaEmas")
+                .open(&mut open)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .resizable(false)
+                .collapsible(false)
+                .default_width(440.0)
+                .show(&ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.heading("RaksaEmas");
+                        ui.colored_label(egui::Color32::GRAY, format!("v{}", env!("CARGO_PKG_VERSION")));
+                    });
+                    ui.add_space(6.0);
+                    ui.label("Aplikasi desktop untuk mencatat pembelian emas Antam, memantau harga, serta menghitung profit, return, dan zakat — pengganti antam.xlsx.");
+                    ui.add_space(8.0);
+                    ui.strong("🔒 Privasi & keamanan");
+                    ui.label("• Semua data tersimpan lokal di komputermu, terenkripsi SQLCipher (AES-256) dengan password yang kamu buat.");
+                    ui.label("• Tidak ada data yang dikirim ke mana pun; koneksi internet hanya untuk mengambil harga emas dari harga-emas.org.");
+                    ui.label("• Lupa password = data tidak bisa dipulihkan. Simpan password di tempat aman.");
+                    ui.add_space(8.0);
+                    ui.strong("ℹ️ Teknis");
+                    ui.label(format!("Dibuat dengan Rust + egui. Database: {db_path}"));
+                    ui.label("Icon: batangan emas + grafik hijau (AI-generated).");
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Tutup").clicked() {
+                            tutup = true;
+                        }
+                    });
+                });
+            if !open || tutup {
+                self.show_about = false;
+            }
+        }
     }
 }
 
