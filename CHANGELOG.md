@@ -6,6 +6,10 @@ Konvensi rilis: setiap kali men-tag versi baru, pindahkan isi **[Unreleased]** k
 
 ## [Unreleased]
 
+- (kosong)
+
+## [0.4.0] - 2026-12-29
+
 ### Diubah
 - **Lokasi database pindah ke folder data per-platform** (crate `directories`):
   - Linux `~/.local/share/RaksaEmas/raksaemas.db` · Windows `%APPDATA%\RaksaEmas\` · macOS `~/Library/Application Support/RaksaEmas/`
