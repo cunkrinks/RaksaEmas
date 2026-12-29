@@ -18,8 +18,16 @@ Setiap rilis punya artifact siap pakai di **Actions → build → run terbaru** 
 cargo run --release
 ```
 
-Database SQLite dibuat otomatis di `~/emas-app.db` — **terenkripsi AES-256**
-dengan password yang kamu buat saat first launch.
+Database SQLite dibuat otomatis — **terenkripsi AES-256** dengan password yang
+kamu buat saat first launch. Lokasinya mengikuti OS (sejak v0.4.0):
+
+- Linux: `~/.local/share/RaksaEmas/raksaemas.db`
+- Windows: `%APPDATA%\RaksaEmas\raksaemas.db`
+- macOS: `~/Library/Application Support/RaksaEmas/raksaemas.db`
+
+Database lama (`~/emas-app.db`) **termigrasi otomatis** saat first launch ke
+versi ini (file lama tidak dihapus). Folder database bisa diganti lewat
+**ℹ️ Tentang → 📁 Ubah folder database...** (berlaku setelah restart).
 
 > **Catatan penting untuk pengguna:**
 > - Semua data tersimpan **lokal di komputermu** — tidak pernah dikirim ke mana pun.
@@ -73,10 +81,11 @@ Verifikasi silang dengan Excel: 25 gr @ buyback 2.438.000 → 60.950.000 − 914
 
 ## Struktur kode
 
-- `src/main.rs` — UI (3 tab) & state aplikasi
-- `src/db.rs` — SQLite (tabel `purchases`, `price_history`)
+- `src/main.rs` — UI (4 tab) & state aplikasi
+- `src/db.rs` — SQLite (tabel `purchases`, `sales`, `price_history`) + lokasi/config database
 - `src/scraper.rs` — ambil & parse harga dari harga-emas.org
 - `src/excel.rs` — impor data dari Excel lama (format sheet `Inventory` + `Harga History`)
+- `src/export.rs` — ekspor laporan .xlsx (Ringkasan/Pembelian/Penjualan/Harga)
 
 ## Lisensi
 
