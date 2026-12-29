@@ -1,0 +1,911 @@
+mod db;
+mod excel;
+mod scraper;
+
+use chrono::{Local, NaiveDate};
+use db::{Db, DbFile, PricePoint, Purchase};
+use eframe::egui;
+use egui_extras::{Column, DatePickerButton, TableBuilder};
+use scraper::ScrapedPrices;
+
+/// PPN emas 0,25% (sesuai Excel: harga + pajak = dasar x 1,0025)
+const PAJAK: f64 = 0.0025;
+const ZAKAT: f64 = 0.025;
+
+fn idr(v: f64) -> String {
+    let neg = v < 0.0;
+    let s = format!("{:.0}", v.abs());
+    let mut out = String::new();
+    for (i, c) in s.chars().rev().enumerate() {
+        if i > 0 && i % 3 == 0 {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    let out: String = out.chars().rev().collect();
+    if neg { format!("-Rp {out}") } else { format!("Rp {out}") }
+}
+
+const BATAS_PAJAK: f64 = 10_000_000.0;
+const PAJAK_JUAL: f64 = 0.015; // 1,5% PPN jual jika total ≥ Rp 10 juta
+const ADMIN_JUAL: f64 = 10_000.0;
+
+/// Harga jual bersih: berat × buyback/gram, dikurangi pajak 1,5% (jika ≥ Rp 10 jt)
+/// dan biaya admin Rp 10.000.
+fn jual_bersih(berat_gr: f64, buyback_per_gram: f64) -> f64 {
+    let gross = berat_gr * buyback_per_gram;
+    let pajak = if gross >= BATAS_PAJAK { gross * PAJAK_JUAL } else { 0.0 };
+    gross - pajak - ADMIN_JUAL
+}
+
+/// Angka tanpa desimal nol berlebih: 25 -> "25", 0.5 -> "0.5"
+fn fmt_num(v: f64) -> String {
+    let s = format!("{v:.3}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn berat_label(w: f64) -> String {
+    format!("{} gr", fmt_num(w))
+}
+
+struct FormState {
+    id: Option<i64>,
+    tanggal: jiff::civil::Date,
+    jenis_idx: usize,
+    varian: String,
+    jml: String,
+    berat: String, // berat per buah (gr)
+    harga: String,
+    adding_jenis: bool,
+    new_jenis: String,
+    error: String,
+}
+
+enum FetchState {
+    Idle,
+    Fetching,
+    Done,
+    Err,
+}
+
+/// Layar buka password sebelum DB bisa diakses.
+enum Layar {
+    Auth,
+    Utama,
+}
+
+struct App {
+    layar: Layar,
+    db: Option<Db>,
+    /// kondisi file DB saat startup: Baru | Polos | Terenkripsi
+    kondisi: DbFile,
+    password: String,
+    password2: String,
+    auth_error: String,
+    tab: usize,
+    prev_tab: usize,
+    jenis_list: Vec<String>,
+    prices: Option<ScrapedPrices>,
+    fetch_state: FetchState,
+    fetch_rx: Option<std::sync::mpsc::Receiver<Result<ScrapedPrices, String>>>,
+    last_fetch: Option<std::time::Instant>,
+    status: String,
+    form: Option<FormState>,
+    confirm_delete: Option<i64>,
+    confirm_reset: bool,
+    pending_restore: Option<String>,
+}
+
+impl App {
+    /// Mulai dengan layar auth; DB baru dibuka setelah password benar.
+    fn baru() -> Self {
+        let kondisi = db::deteksi_file();
+        Self {
+            layar: Layar::Auth,
+            db: None,
+            kondisi,
+            password: String::new(),
+            password2: String::new(),
+            auth_error: String::new(),
+            tab: 0,
+            prev_tab: 0,
+            jenis_list: Vec::new(),
+            prices: None,
+            fetch_state: FetchState::Idle,
+            fetch_rx: None,
+            last_fetch: None,
+            status: format!("Database: {}", Db::path().display()),
+            form: None,
+            confirm_delete: None,
+            confirm_reset: false,
+            pending_restore: None,
+        }
+    }
+
+    /// Coba buka/migrasi DB dengan password yang diinput; pindah ke layar utama jika sukses.
+    fn coba_auth(&mut self) {
+        self.auth_error.clear();
+        let hasil = match self.kondisi {
+            DbFile::Baru => {
+                if self.password.chars().count() < 8 {
+                    self.auth_error = "password minimal 8 karakter".into();
+                    return;
+                }
+                if self.password != self.password2 {
+                    self.auth_error = "konfirmasi password tidak sama".into();
+                    return;
+                }
+                db::buat_baru(&self.password)
+            }
+            DbFile::Polos => {
+                if self.password.chars().count() < 8 {
+                    self.auth_error = "password minimal 8 karakter".into();
+                    return;
+                }
+                if self.password != self.password2 {
+                    self.auth_error = "konfirmasi password tidak sama".into();
+                    return;
+                }
+                db::migrasi_ke_enkripsi(&self.password)
+            }
+            DbFile::Terenkripsi => Db::open(&self.password),
+        };
+        match hasil {
+            Ok(db) => {
+                self.jenis_list = db.jenis_list();
+                self.db = Some(db);
+                self.layar = Layar::Utama;
+                let ket = match self.kondisi {
+                    DbFile::Baru => "Selamat datang di EmasKu!",
+                    DbFile::Polos => "Selamat datang di EmasKu! Data lama aman.",
+                    DbFile::Terenkripsi => "Selamat datang kembali!",
+                };
+                self.status = ket.into();
+                self.password.clear();
+                self.password2.clear();
+            }
+            Err(e) => {
+                self.auth_error = e;
+            }
+        }
+    }
+
+    fn db(&self) -> &Db {
+        self.db.as_ref().expect("DB belum dibuka")
+    }
+
+    fn db_mut(&mut self) -> &mut Db {
+        self.db.as_mut().expect("DB belum dibuka")
+    }
+
+    fn start_fetch(&mut self) {
+        if matches!(self.fetch_state, FetchState::Fetching) {
+            return;
+        }
+        self.fetch_state = FetchState::Fetching;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.fetch_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(scraper::fetch());
+        });
+    }
+
+    /// harga buyback/gram terbaru: hasil scrape hari ini, kalau tidak ada pakai history
+    fn buyback_now(&self) -> Option<f64> {
+        self.prices
+            .as_ref()
+            .map(|p| p.buyback_per_gram)
+            .or_else(|| self.db().prices().last().map(|p| p.buyback_pergram))
+    }
+
+    fn check_fetch(&mut self) {
+        // terima hasil scrape kalau sudah selesai
+        if let Some(rx) = &self.fetch_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.fetch_rx = None;
+                match res {
+                    Ok(p) => {
+                        self.status = format!("Harga diupdate (Antam: {}).", p.antam_updated);
+                        self.prices = Some(p);
+                        self.last_fetch = Some(std::time::Instant::now());
+                        self.fetch_state = FetchState::Done;
+                    }
+                    Err(e) => {
+                        self.status = format!("Gagal ambil harga: {e}");
+                        self.fetch_state = FetchState::Err;
+                    }
+                }
+            }
+        }
+
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // layar auth sebelum DB terbuka
+        if matches!(self.layar, Layar::Auth) {
+            self.ui_auth(ui);
+            return;
+        }
+
+        self.check_fetch();
+
+        // auto-refresh saat tab "Harga Hari Ini" dibuka (maks. sekali per jam)
+        if self.tab != self.prev_tab {
+            self.prev_tab = self.tab;
+            if self.tab == 1 {
+                let perlu = match self.last_fetch {
+                    None => true,
+                    Some(t) => t.elapsed().as_secs() >= 3600,
+                };
+                if perlu {
+                    self.start_fetch();
+                }
+            }
+        }
+
+        egui::Panel::top("tabs").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.tab, 0, "📦 Inventaris");
+                ui.selectable_value(&mut self.tab, 1, "💰 Harga Hari Ini");
+                ui.selectable_value(&mut self.tab, 2, "📈 Riwayat Harga");
+                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new(&self.status).small().weak());
+                });
+            });
+        });
+
+        egui::CentralPanel::default().show(ui, |ui| match self.tab {
+            0 => self.ui_inventaris(ui),
+            1 => self.ui_harga_hari_ini(ui),
+            _ => self.ui_riwayat(ui),
+        });
+    }
+}
+
+impl App {
+    fn ui_auth(&mut self, ui: &mut egui::Ui) {
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.centered_and_justified(|ui| {
+                ui.add_space(60.0);
+                ui.vertical_centered(|ui| {
+                    ui.heading("🔒 EmasKu");
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new("Catatan investasi emas Antam").weak());
+                    ui.add_space(16.0);
+                    match self.kondisi {
+                        DbFile::Baru => {
+                            ui.label("Selamat datang! Buat password app:");
+                            let mut pw = self.password.clone();
+                            if ui.add(egui::TextEdit::singleline(&mut pw).password(true).desired_width(220.0)).changed() {
+                                self.password = pw;
+                            }
+                            ui.add_space(6.0);
+                            let mut pw2 = self.password2.clone();
+                            if ui.add(egui::TextEdit::singleline(&mut pw2).password(true).desired_width(220.0)).changed() {
+                                self.password2 = pw2;
+                            }
+                            ui.add_space(4.0);
+                            ui.colored_label(egui::Color32::GOLD, "⚠ Jika lupa password, data tidak bisa dipulihkan!");
+                        }
+                        DbFile::Polos => {
+                            ui.label("Versi lama terdeteksi. Buat password app untuk melanjutkan:");
+                            let mut pw = self.password.clone();
+                            if ui.add(egui::TextEdit::singleline(&mut pw).password(true).desired_width(220.0)).changed() {
+                                self.password = pw;
+                            }
+                            ui.add_space(6.0);
+                            let mut pw2 = self.password2.clone();
+                            if ui.add(egui::TextEdit::singleline(&mut pw2).password(true).desired_width(220.0)).changed() {
+                                self.password2 = pw2;
+                            }
+                        }
+                        DbFile::Terenkripsi => {
+                            ui.label("Masukkan password app:");
+                            let mut pw = self.password.clone();
+                            if ui.add(egui::TextEdit::singleline(&mut pw).password(true).desired_width(220.0)).changed() {
+                                self.password = pw;
+                            }
+                        }
+                    }
+                    ui.add_space(12.0);
+                    if ui.button(if matches!(self.kondisi, DbFile::Terenkripsi) { "🔓 Buka" } else { "🔐 Buat & Buka" }).clicked() {
+                        self.coba_auth();
+                    }
+                    if !self.auth_error.is_empty() {
+                        ui.add_space(8.0);
+                        ui.colored_label(egui::Color32::RED, &self.auth_error);
+                    }
+                });
+            });
+        });
+    }
+
+    fn ui_inventaris(&mut self, ui: &mut egui::Ui) {
+        let purchases = self.db().purchases();
+        let buyback = self.buyback_now();
+
+        // ringkasan
+        let total_beli: f64 = purchases.iter().map(|p| p.harga_beli).sum();
+        let total_berat: f64 = purchases.iter().map(|p| p.berat_gr).sum();
+        let total_aset: f64 = buyback.map(|b| purchases.iter().map(|p| jual_bersih(p.berat_gr, b)).sum()).unwrap_or(0.0);
+        let profit = total_aset - total_beli;
+        let ret = if total_beli > 0.0 { total_aset / total_beli } else { 0.0 };
+        // aset yang sudah masuk haul (pembelian berumur ≥ 1 tahun)
+        let hari_ini = Local::now().date_naive();
+        let aset_haul: f64 = buyback
+            .map(|b| {
+                purchases
+                    .iter()
+                    .filter(|p| (hari_ini - p.tanggal).num_days() >= 365)
+                    .map(|p| jual_bersih(p.berat_gr, b))
+                    .sum()
+            })
+            .unwrap_or(0.0);
+
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                summary_card(ui, "Total Pengeluaran", idr(total_beli));
+                summary_card(ui, "Total Berat", format!("{} gr", fmt_num(total_berat)));
+                summary_card(ui, "Aset (harga buyback)", buyback.map(|_| idr(total_aset)).unwrap_or("-".into()));
+                summary_card(ui, "Profit", idr(profit));
+                summary_card(ui, "Return", format!("{:.1}x", ret));
+                summary_card(ui, "Aset Haul (≥ 1 thn)", buyback.map(|_| idr(aset_haul)).unwrap_or("-".into()));
+                summary_card(ui, "Zakat 2,5% (haul)", buyback.map(|_| idr(aset_haul * ZAKAT)).unwrap_or("-".into()));
+                if buyback.is_none() {
+                    ui.colored_label(egui::Color32::GOLD, "belum ada harga buyback — buka tab Harga Hari Ini lalu Ambil Harga");
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // tombol tambah + impor
+        ui.horizontal(|ui| {
+            if ui.button("➕ Tambah Pembelian").clicked() {
+                self.form = Some(FormState {
+                    id: None,
+                    tanggal: jiff::civil::Date::strptime("%Y-%m-%d", &Local::now().date_naive().format("%Y-%m-%d").to_string()).unwrap(),
+                    jenis_idx: 0,
+                    varian: String::new(),
+                    jml: "1".into(),
+                    berat: String::new(),
+                    harga: String::new(),
+                    adding_jenis: false,
+                    new_jenis: String::new(),
+                    error: String::new(),
+                });
+            }
+            if ui.button("📥 Impor dari Excel (.xlsx)").clicked() {
+                if let Some(file) = rfd::FileDialog::new()
+                    .add_filter("Excel", &["xlsx", "xls"])
+                    .pick_file()
+                {
+                    match excel::import_xlsx(&file.display().to_string(), self.db_mut()) {
+                        Ok(msg) => self.status = msg,
+                        Err(e) => self.status = format!("Impor gagal: {e}"),
+                    }
+                }
+            }
+            ui.separator();
+            if ui.button("💾 Backup DB").clicked() {
+                let nama = format!("emasku-backup-{}.db", Local::now().date_naive().format("%Y-%m-%d"));
+                if let Some(file) = rfd::FileDialog::new()
+                    .set_file_name(&nama)
+                    .add_filter("Database", &["db"])
+                    .save_file()
+                {
+                    match self.db().backup_to(&file.display().to_string()) {
+                        Ok(()) => self.status = format!("Backup tersimpan: {}", file.display()),
+                        Err(e) => self.status = e,
+                    }
+                }
+            }
+            if ui.button("♻️ Pulihkan dari Backup").clicked() {
+                if let Some(file) = rfd::FileDialog::new().pick_file() {
+                    self.pending_restore = Some(file.display().to_string());
+                    self.confirm_reset = false;
+                }
+            }
+            if ui.button("🗑 Reset DB").clicked() {
+                self.confirm_reset = true;
+            }
+        });
+
+        if let Some(path) = self.pending_restore.clone() {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.colored_label(egui::Color32::GOLD, format!("Timpa database saat ini dengan {path}?"));
+                if ui.button("Ya, pulihkan").clicked() {
+                    match self.db_mut().restore_from(&path) {
+                        Ok(()) => {
+                            self.jenis_list = self.db().jenis_list();
+                            self.status = format!("Database dipulihkan dari {path}");
+                        }
+                        Err(e) => self.status = format!("Pulihkan gagal: {e}"),
+                    }
+                    self.pending_restore = None;
+                }
+                if ui.button("Batal").clicked() {
+                    self.pending_restore = None;
+                }
+            });
+        }
+
+        if self.confirm_reset {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.colored_label(egui::Color32::RED, "Reset database? Semua pembelian & riwayat harga akan dihapus. Disarankan backup dulu.");
+                if ui.button("Ya, reset").clicked() {
+                    match self.db().reset() {
+                        Ok(()) => self.status = "Database dikosongkan.".into(),
+                        Err(e) => self.status = format!("Reset gagal: {e}"),
+                    }
+                    self.confirm_reset = false;
+                }
+                if ui.button("Batal").clicked() {
+                    self.confirm_reset = false;
+                }
+            });
+        }
+
+        // form tambah/edit (ui_form mengembalikan true jika harus ditutup)
+        let mut form = self.form.take();
+        if let Some(f) = &mut form {
+            if self.ui_form(ui, f) {
+                form = None;
+            }
+        }
+        self.form = form;
+
+        ui.add_space(6.0);
+        let mut action: Option<(&Purchase, bool)> = None; // (purchase, hapus?)
+        // scroll horizontal: tabel lebih lebar dari window
+        egui::ScrollArea::horizontal()
+            .id_salt("inventaris_hscroll")
+            .show(ui, |ui| {
+        TableBuilder::new(ui)
+            .striped(true)
+            .resizable(true)
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .column(Column::auto().at_least(85.0))
+            .column(Column::auto().at_least(140.0))
+            .column(Column::initial(160.0).at_least(60.0))
+            .column(Column::initial(45.0))
+            .column(Column::initial(70.0))
+            .column(Column::initial(120.0))
+            .column(Column::initial(120.0))
+            .column(Column::initial(130.0))
+            .column(Column::initial(130.0))
+            .column(Column::initial(60.0))
+            .column(Column::initial(110.0))
+            .header(22.0, |mut header| {
+                for t in ["Tanggal", "Jenis", "Varian", "Jml", "Berat", "Harga Beli", "Beli/gr", "Jual Hari Ini", "Profit", "Haul", "Aksi"] {
+                    header.col(|ui| { ui.strong(t); });
+                }
+            })
+            .body(|mut body| {
+                for p in purchases.iter() {
+                    body.row(20.0, |mut row| {
+                        row.col(|ui| { ui.label(p.tanggal.format("%Y-%m-%d").to_string()); });
+                        row.col(|ui| { ui.label(&p.jenis); });
+                        row.col(|ui| { ui.label(&p.varian); });
+                        row.col(|ui| { ui.label(p.jml.to_string()); });
+                        row.col(|ui| { ui.label(berat_label(p.berat_gr)); });
+                        row.col(|ui| { ui.label(idr(p.harga_beli)); });
+                        row.col(|ui| { ui.label(idr(p.harga_beli / p.berat_gr)); });
+                        let jual = buyback.map(|b| jual_bersih(p.berat_gr, b));
+                        row.col(|ui| {
+                            match jual {
+                                Some(j) => { ui.label(idr(j)); }
+                                None => { ui.label("-"); }
+                            }
+                        });
+                        row.col(|ui| {
+                            if let Some(j) = jual {
+                                let pr = j - p.harga_beli;
+                                if pr >= 0.0 {
+                                    ui.colored_label(egui::Color32::LIGHT_GREEN, format!("+{}", idr(pr)));
+                                } else {
+                                    ui.colored_label(egui::Color32::LIGHT_RED, format!("-{}", idr(-pr)));
+                                }
+                            } else { ui.label("-"); }
+                        });
+                        row.col(|ui| {
+                            let d = (Local::now().date_naive() - p.tanggal).num_days();
+                            ui.label(format!("{d} hr"));
+                        });
+                        row.col(|ui| {
+                            ui.horizontal(|ui| {
+                                if ui.small_button("✏️").clicked() {
+                                    action = Some((p, false));
+                                }
+                                if ui.small_button("🗑").clicked() {
+                                    action = Some((p, true));
+                                }
+                            });
+                        });
+                    });
+                }
+            });
+            });
+
+        if let Some((p, hapus)) = action {
+            if hapus {
+                self.confirm_delete = Some(p.id);
+            } else {
+                self.form = Some(FormState {
+                    id: Some(p.id),
+                    tanggal: jiff::civil::Date::strptime("%Y-%m-%d", &p.tanggal.format("%Y-%m-%d").to_string()).unwrap_or_else(|_| jiff::civil::Date::strptime("%Y-%m-%d", &Local::now().date_naive().format("%Y-%m-%d").to_string()).unwrap()),
+                    jenis_idx: self.jenis_list.iter().position(|j| *j == p.jenis).unwrap_or(0),
+                    varian: p.varian.clone(),
+                    jml: p.jml.to_string(),
+                    berat: fmt_num(p.berat_gr / p.jml.max(1) as f64),
+                    harga: format!("{:.0}", p.harga_beli),
+                    adding_jenis: false,
+                    new_jenis: String::new(),
+                    error: String::new(),
+                });
+            }
+        }
+
+        if let Some(id) = self.confirm_delete {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.colored_label(egui::Color32::RED, format!("Hapus pembelian #{id}?"));
+                if ui.button("Ya, hapus").clicked() {
+                    let _ = self.db_mut().delete_purchase(id);
+                    self.confirm_delete = None;
+                    self.status = format!("Pembelian #{id} dihapus.");
+                }
+                if ui.button("Batal").clicked() {
+                    self.confirm_delete = None;
+                }
+            });
+        }
+    }
+
+    /// Mengembalikan `true` jika form harus ditutup (Simpan sukses / Batal).
+    fn ui_form(&mut self, ui: &mut egui::Ui, form: &mut FormState) -> bool {
+        let mut close = false;
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.strong(form.id.map(|i| format!("Edit Pembelian #{i}")).unwrap_or("Tambah Pembelian".into()));
+
+            // tanggal: date picker
+            ui.add(DatePickerButton::new(&mut form.tanggal));
+
+            // jenis: dropdown + tambah jenis baru
+            let jenis_opts = self.jenis_list.clone();
+            let mut pilih_idx = form.jenis_idx.min(jenis_opts.len().saturating_sub(1));
+            let selected = jenis_opts.get(pilih_idx).cloned().unwrap_or_else(|| "(kosong)".to_string());
+            egui::ComboBox::from_id_salt("jenis")
+                .selected_text(&selected)
+                .show_ui(ui, |ui| {
+                    for (i, j) in jenis_opts.iter().enumerate() {
+                        ui.selectable_value(&mut pilih_idx, i, j);
+                    }
+                    ui.separator();
+                    if ui.selectable_label(false, "➕ Tambah jenis baru...").clicked() {
+                        form.adding_jenis = true;
+                    }
+                });
+            form.jenis_idx = pilih_idx;
+            if form.adding_jenis {
+                let mut simpan = false;
+                ui.horizontal(|ui| {
+                    ui.label("Jenis baru:");
+                    ui.text_edit_singleline(&mut form.new_jenis);
+                    if ui.button("Tambah").clicked() && !form.new_jenis.trim().is_empty() {
+                        simpan = true;
+                    }
+                });
+                if simpan {
+                    let nama = form.new_jenis.trim().to_string();
+                    let _ = self.db_mut().add_jenis(&nama);
+                    self.jenis_list = self.db().jenis_list();
+                    form.jenis_idx = self.jenis_list.iter().position(|j| *j == nama).unwrap_or(0);
+                    form.adding_jenis = false;
+                    form.new_jenis.clear();
+                }
+            }
+
+            // varian, jumlah, berat per buah, harga
+            ui.horizontal(|ui| {
+                ui.label("Varian");
+                ui.text_edit_singleline(&mut form.varian);
+                ui.label("Jumlah (buah)");
+                ui.text_edit_singleline(&mut form.jml);
+            });
+            let jml: f64 = form.jml.trim().parse().unwrap_or(1.0);
+            let per_buah: f64 = form.berat.trim().replace(',', ".").parse().unwrap_or(0.0);
+            ui.horizontal(|ui| {
+                ui.label("Berat per buah (gr)");
+                ui.text_edit_singleline(&mut form.berat);
+                if per_buah > 0.0 && jml >= 1.0 {
+                    ui.colored_label(
+                        egui::Color32::GRAY,
+                        format!("→ total {} gr", fmt_num(jml * per_buah)),
+                    );
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Harga beli total (Rp)");
+                ui.text_edit_singleline(&mut form.harga);
+            });
+            if !form.error.is_empty() {
+                ui.colored_label(egui::Color32::RED, &form.error);
+            }
+            ui.horizontal(|ui| {
+                if ui.button("💾 Simpan").clicked() {
+                    let jenis = self.jenis_list.get(form.jenis_idx).cloned();
+                    let tanggal = NaiveDate::parse_from_str(&form.tanggal.to_string(), "%Y-%m-%d");
+                    let jml_i = form.jml.trim().parse::<i64>().unwrap_or(0);
+                    let berat = form.berat.trim().replace(',', ".").parse::<f64>();
+                    let harga = form.harga.trim().replace('.', "").replace(',', "").parse::<f64>();
+                    match (jenis, tanggal, berat, harga) {
+                        (Some(jenis), Ok(t), Ok(b), Ok(h)) if b > 0.0 && h > 0.0 && jml_i >= 1 => {
+                            let p = Purchase {
+                                id: form.id.unwrap_or(0),
+                                tanggal: t,
+                                jenis,
+                                varian: form.varian.trim().to_string(),
+                                jml: jml_i,
+                                berat_gr: jml_i as f64 * b,
+                                harga_beli: h,
+                            };
+                            let res = match form.id {
+                                Some(_) => self.db_mut().update_purchase(&p),
+                                None => self.db_mut().add_purchase(&p),
+                            };
+                            match res {
+                                Ok(()) => {
+                                    self.status = "Pembelian tersimpan.".into();
+                                    close = true;
+                                }
+                                Err(e) => form.error = format!("gagal simpan: {e}"),
+                            }
+                        }
+                        _ => form.error = "jumlah/berat/harga tidak valid (jumlah ≥ 1, berat & harga > 0)".into(),
+                    }
+                }
+                if ui.button("Batal").clicked() {
+                    close = true;
+                }
+            });
+        });
+        close
+    }
+
+    fn ui_harga_hari_ini(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let btn = match self.fetch_state {
+                FetchState::Fetching => "⏳ Mengambil...",
+                _ => "🔄 Ambil Harga dari Web (harga-emas.org)",
+            };
+            let enabled = !matches!(self.fetch_state, FetchState::Fetching);
+            if ui.add_enabled(enabled, egui::Button::new(btn)).clicked() {
+                self.start_fetch();
+            }
+            if let Some(p) = &self.prices {
+                ui.separator();
+                ui.label(format!("Update Antam: {}", p.antam_updated));
+                ui.separator();
+                let harga_1gr = p.table.iter().find(|(w, ..)| *w == 1.0).map(|t| (t.1, p.buyback_per_gram));
+                if ui.button("💾 Simpan ke Riwayat").clicked() {
+                    if let Some((beli, buy)) = harga_1gr {
+                        self.db_mut().save_price(Local::now().date_naive(), beli, buy);
+                        self.status = "Harga hari ini tersimpan ke riwayat.".into();
+                    }
+                }
+            }
+        });
+
+        match &self.prices {
+            None => {
+                ui.add_space(20.0);
+                ui.label("Belum ada data harga. Tekan tombol di atas untuk mengambil harga hari ini.");
+            }
+            Some(p) => {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.strong(format!("Harga buyback: {}/gram", idr(p.buyback_per_gram)));
+                });
+                ui.add_space(6.0);
+                TableBuilder::new(ui)
+                    .striped(true)
+                    .column(Column::initial(90.0))
+                    .column(Column::initial(140.0))
+                    .column(Column::initial(140.0))
+                    .column(Column::initial(140.0))
+                    .header(22.0, |mut header| {
+                        for t in ["Berat", "Harga Antam", "+ Pajak 0,25%", "Pegadaian"] {
+                            header.col(|ui| { ui.strong(t); });
+                        }
+                    })
+                    .body(|mut body| {
+                        for (w, antam, pegad) in p.table.iter() {
+                            body.row(20.0, |mut row| {
+                                row.col(|ui| { ui.label(berat_label(*w)); });
+                                row.col(|ui| { ui.monospace(idr(*antam)); });
+                                row.col(|ui| { ui.monospace(idr(antam * (1.0 + PAJAK))); });
+                                row.col(|ui| { ui.monospace(idr(*pegad)); });
+                            });
+                        }
+                    });
+            }
+        }
+    }
+
+    fn ui_riwayat(&mut self, ui: &mut egui::Ui) {
+        let points: Vec<PricePoint> = self.db().prices();
+        let n_points = points.len();
+        if points.is_empty() {
+            ui.add_space(20.0);
+            ui.label("Riwayat harga masih kosong. Simpan harga dari tab Harga Hari Ini, atau impor dari Excel.");
+            return;
+        }
+
+        // sumbu X = hari sejak epoch (agar tanggal nyata, bukan indeks)
+        let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
+        let to_days = |d: NaiveDate| d.signed_duration_since(epoch).num_days() as f64;
+        let hari_ini = to_days(Local::now().date_naive());
+        let data_tertua = points.iter().map(|p| to_days(p.date)).fold(f64::INFINITY, f64::min);
+
+        let xs_beli: Vec<[f64; 2]> = points.iter().map(|p| [to_days(p.date), p.beli_pergram]).collect();
+        let xs_buy: Vec<[f64; 2]> = points.iter().map(|p| [to_days(p.date), p.buyback_pergram]).collect();
+
+        // batas scroll: kanan = hari ini, kiri = data tertua (min 1 hari lebar)
+        let batas_kanan = hari_ini;
+        let batas_kiri = data_tertua.min(hari_ini - 1.0);
+
+        // sumbu Y dikunci: semua data vertikal selalu ter-render, tidak bisa digeser
+        let y_all: Vec<f64> = xs_beli.iter().chain(xs_buy.iter()).map(|p| p[1]).collect();
+        let ymin = y_all.iter().cloned().fold(f64::INFINITY, f64::min);
+        let ymax = y_all.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        let pad = (ymax - ymin) * 0.05 + 1.0;
+        let y_lo = ymin - pad;
+        let y_hi = ymax + pad;
+
+        egui_plot::Plot::new("riwayat")
+            .height(280.0)
+            .allow_zoom(false) // scroll tidak lagi untuk zoom
+            .allow_drag(true)
+            // tampilan awal: 12 bulan terakhir sampai hari ini
+            .default_x_bounds(hari_ini - 365.0, hari_ini)
+            .default_y_bounds(y_lo, y_hi)
+            // tooltip saat hover: nama seri, tanggal, dan harga (wajib diisi,
+            // kalau tidak egui_plot tidak menampilkan apa-apa)
+            .label_formatter(move |pos| match pos {
+                egui_plot::HoverPosition::NearDataPoint { plot_name, position, .. } => {
+                    let days = position.x.round() as i64;
+                    let tanggal = epoch
+                        .checked_add_days(chrono::Days::new(days.max(0) as u64))
+                        .map(|d| d.format("%d %b %Y").to_string())
+                        .unwrap_or_default();
+                    Some(format!("{plot_name}\n{tanggal}\n{}", idr(position.y)))
+                }
+                egui_plot::HoverPosition::Elsewhere { .. } => None,
+            })
+            .x_axis_formatter(move |mark: egui_plot::GridMark, _| {
+                let days = mark.value.round() as i64;
+                epoch
+                    .checked_add_days(chrono::Days::new(days.max(0) as u64))
+                    .map(|d| d.format("%d %b %y").to_string())
+                    .unwrap_or_default()
+            })
+            .show(ui, |ui_plot| {
+                // kunci sumbu X: tidak bisa scroll ke kanan melewati hari ini,
+                // dan tidak ke kiri melewati data tertua. Sumbu Y tidak disentuh.
+                let (bmin, bmax) = {
+                    let b = ui_plot.plot_bounds();
+                    (b.min(), b.max())
+                };
+                // jangan ubah lebar jendela (kalau tidak, mentok = "zoom in" permanen):
+                // lebar tetap, posisinya saja digeser sepanjang batas yang diizinkan
+                let lebar = (bmax[0] - bmin[0]).max(1.0);
+                let lebar = lebar.min((batas_kanan - batas_kiri).max(1.0));
+                let min_x = bmin[0].clamp(batas_kiri, (batas_kanan - lebar).max(batas_kiri));
+                let max_x = min_x + lebar;
+                if min_x != bmin[0] || max_x != bmax[0] {
+                    ui_plot.set_plot_bounds_x(min_x..=max_x);
+                }
+                // kunci sumbu Y: kembalikan ke rentang semua data bila tergeser
+                if bmin[1] < y_lo || bmax[1] > y_hi {
+                    ui_plot.set_plot_bounds_y(y_lo..=y_hi);
+                }
+                ui_plot.add(
+                    egui_plot::Line::new("Harga beli/gr", xs_beli)
+                        .stroke(egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 200, 50))),
+                );
+                ui_plot.add(
+                    egui_plot::Line::new("Harga buyback/gr", xs_buy)
+                        .stroke(egui::Stroke::new(2.0, egui::Color32::from_rgb(80, 200, 120))),
+                );
+            });
+        ui.label(egui::RichText::new(format!("{} titik data · scroll kiri untuk melihat data lama", n_points)).small().weak());
+        ui.add_space(6.0);
+
+        TableBuilder::new(ui)
+            .striped(true)
+            .column(Column::initial(110.0))
+            .column(Column::initial(140.0))
+            .column(Column::initial(140.0))
+            .header(22.0, |mut header| {
+                for t in ["Tanggal", "Harga Beli/gr", "Harga Buyback/gr"] {
+                    header.col(|ui| { ui.strong(t); });
+                }
+            })
+            .body(|body| {
+                body.rows(20.0, points.len(), |mut row| {
+                    let p = &points[row.index()];
+                    row.col(|ui| { ui.label(p.date.format("%Y-%m-%d").to_string()); });
+                    row.col(|ui| { ui.monospace(idr(p.beli_pergram)); });
+                    row.col(|ui| { ui.monospace(idr(p.buyback_pergram)); });
+                });
+            });
+    }
+}
+
+fn summary_card(ui: &mut egui::Ui, title: &str, value: String) {
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.vertical(|ui| {
+            ui.weak(title);
+            ui.strong(egui::RichText::new(value).size(16.0));
+        });
+    });
+}
+
+/// Decode icon PNG (disematkan saat build) jadi IconData untuk window/taskbar.
+fn load_icon() -> egui::IconData {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(include_bytes!("../assets/icon.png")))
+        .read_info()
+        .expect("icon.png tidak valid");
+    let fallback = (reader.info().width * reader.info().height * 4) as usize;
+    let mut buf = vec![0u8; reader.output_buffer_size().unwrap_or(fallback)];
+    let info = reader.next_frame(&mut buf).expect("gagal decode icon.png");
+    egui::IconData {
+        rgba: buf,
+        width: info.width,
+        height: info.height,
+    }
+}
+
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1100.0, 720.0])
+            .with_title("EmasKu")
+            .with_app_id("emasku") // penting di Wayland: dock GNOME memakai app_id + .desktop
+            .with_icon(std::sync::Arc::new(load_icon())),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "EmasKu",
+        options,
+        Box::new(move |_cc| Ok(Box::new(App::baru()))),
+    )
+}#[cfg(test)]
+pub static TEST_HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn idr_memisahkan_ribuan() {
+        assert_eq!(super::idr(23_712_000.0), "Rp 23.712.000");
+        assert_eq!(super::idr(935_316.0), "Rp 935.316");
+        assert_eq!(super::idr(0.0), "Rp 0");
+        assert_eq!(super::idr(-1_500_000.0), "-Rp 1.500.000");
+        assert_eq!(super::idr(2_480_600_000.0), "Rp 2.480.600.000");
+    }
+
+    #[test]
+    fn jual_bersih_sesuai_excel() {
+        // 25 gr @ 2.438.000 = 60.950.000 -> pajak 1,5% 914.250 + admin 10.000 = 60.025.750
+        assert!((super::jual_bersih(25.0, 2_438_000.0) - 60_025_750.0).abs() < 1.0);
+        // 10 gr @ 2.438.000 = 24.380.000 -> 24.380.000 - 365.700 - 10.000 = 24.004.300
+        assert!((super::jual_bersih(10.0, 2_438_000.0) - 24_004_300.0).abs() < 1.0);
+        // di bawah 10 jt: tanpa pajak, hanya admin
+        assert!((super::jual_bersih(3.0, 2_438_000.0) - (7_314_000.0 - 10_000.0)).abs() < 1.0);
+    }
+}

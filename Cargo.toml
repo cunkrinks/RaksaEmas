@@ -1,0 +1,16 @@
+[package]
+name = "emasku"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+calamine = { version = "0.41", features = ["chrono"] }
+chrono = "0.4.46"
+eframe = "0.38.1"
+egui_extras = { version = "0.38.1", features = ["datepicker"] }
+egui_plot = "0.39.0"
+jiff = { version = "1", features = ["std"] }
+png = "0.18.1"
+rfd = "0.18.0"
+rusqlite = { version = "0.44.0", features = ["bundled-sqlcipher-vendored-openssl"] }
+ureq = "3.6.1"

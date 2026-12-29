@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=EmasKu
+Comment=Catatan investasi emas Antam
+Exec=/home/cunkrink/.local/bin/emasku
+Icon=emasku
+Terminal=false
+Categories=Office;Finance;
+StartupWMClass=emasku
+StartupNotify=true

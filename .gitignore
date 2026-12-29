@@ -1,0 +1,7 @@
+/target
+
+# data pribadi jangan pernah masuk repo
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
