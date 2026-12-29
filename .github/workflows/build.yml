@@ -33,14 +33,17 @@ jobs:
           shared-key: ${{ matrix.name }}
 
       # Vendored OpenSSL (via rusqlite bundled-sqlcipher) butuh perl yang utuh;
-      # perl Git-for-Windows di PATH default runner tidak lengkap -> instal Strawberry Perl
-      - name: Install Strawberry Perl & prepend PATH (Windows)
+      # perl Git-for-Windows di PATH default runner tidak lengkap. Pakai env resmi
+      # OPENSSL_SRC_PERL (dibaca openssl-src) + nasm untuk asm OpenSSL x64.
+      - name: Setup Strawberry Perl & nasm (Windows)
         if: matrix.name == 'windows-x86_64'
         run: |
-          choco install strawberryperl --no-progress -y
-          Add-Content $env:GITHUB_PATH 'C:\Strawberry\c\bin'
-          Add-Content $env:GITHUB_PATH 'C:\Strawberry\perl\site\bin'
-          Add-Content $env:GITHUB_PATH 'C:\Strawberry\perl\bin'
+          choco install strawberryperl nasm --no-progress -y
+          if (-not (Test-Path 'C:\Strawberry\perl\bin\perl.exe')) { throw 'Strawberry perl tidak ditemukan setelah choco install' }
+          "OPENSSL_SRC_PERL=C:\Strawberry\perl\bin\perl.exe" | Out-File -Append $env:GITHUB_ENV
+          "PERL=C:\Strawberry\perl\bin\perl.exe" | Out-File -Append $env:GITHUB_ENV
+          "C:\Strawberry\perl\bin" | Out-File -Append $env:GITHUB_PATH
+          "C:\Program Files\NASM" | Out-File -Append $env:GITHUB_PATH
           & 'C:\Strawberry\perl\bin\perl.exe' -v
         shell: pwsh
 
