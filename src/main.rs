@@ -396,6 +396,8 @@ impl eframe::App for App {
                     ui.label(format!("Dibuat dengan Rust + egui. Database: {db_path}"));
                     ui.label("Icon: batangan emas + grafik hijau (AI-generated).");
                     ui.label("Lisensi: MIT — lihat file LICENSE di repo.");
+                    ui.add_space(4.0);
+                    ui.colored_label(egui::Color32::GRAY, "© 2026 cunkrink");
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui.button("Tutup").clicked() {
