@@ -78,6 +78,10 @@ Verifikasi silang dengan Excel: 25 gr @ buyback 2.438.000 → 60.950.000 − 914
 - `src/scraper.rs` — ambil & parse harga dari harga-emas.org
 - `src/excel.rs` — impor data dari `antam.xlsx`
 
+## Lisensi
+
+[MIT](LICENSE) — © 2026 cunkrink
+
 ## Test
 
 ```bash

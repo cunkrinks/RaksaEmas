@@ -395,6 +395,7 @@ impl eframe::App for App {
                     ui.strong("ℹ️ Teknis");
                     ui.label(format!("Dibuat dengan Rust + egui. Database: {db_path}"));
                     ui.label("Icon: batangan emas + grafik hijau (AI-generated).");
+                    ui.label("Lisensi: MIT — lihat file LICENSE di repo.");
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui.button("Tutup").clicked() {

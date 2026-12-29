@@ -32,6 +32,9 @@ Konvensi rilis: setiap kali men-tag versi baru, pindahkan isi **[Unreleased]** k
 - Format rupiah live: off-by-one pemisah ribuan ("23000000" kini "23.000.000")
 - Teks konfirmasi Reset DB mencakup penjualan
 
+### Lainnya
+- Lisensi **MIT** (file `LICENSE`) + baris lisensi di modal Tentang & README
+
 ## [0.2.1] - 2026-12-29
 
 Rilis pertama yang berhasil membangun keempat platform sekaligus.
