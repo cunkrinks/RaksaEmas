@@ -92,8 +92,8 @@ fn format_rupiah_live(s: &mut String) {
     }
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
-        let dari_kanan = digits.len() - i;
-        if dari_kanan > 1 && (dari_kanan - 1) % 3 == 0 {
+        // sisipkan titik sebelum karakter yang menyisakan kelipatan-3 digit di kanannya
+        if i > 0 && (digits.len() - i) % 3 == 0 {
             out.push('.');
         }
         out.push(c);
@@ -857,16 +857,9 @@ impl App {
                         if unit > 0.0 { (s.berat_gr / unit).round().max(1.0) as i64 } else { 1 }.to_string()
                     },
                     harga: {
-                        let digits: String = format!("{:.0}", s.harga_jual).chars().filter(|c| c.is_ascii_digit()).collect();
-                        let mut out = String::new();
-                        for (i, c) in digits.chars().enumerate() {
-                            let dari_kanan = digits.len() - i;
-                            if dari_kanan > 1 && (dari_kanan - 1) % 3 == 0 {
-                                out.push('.');
-                            }
-                            out.push(c);
-                        }
-                        out
+                        let mut h = format!("{:.0}", s.harga_jual);
+                        format_rupiah_live(&mut h);
+                        h
                     },
                     error: String::new(),
                 });
