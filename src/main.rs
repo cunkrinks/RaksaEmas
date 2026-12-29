@@ -77,9 +77,28 @@ struct SaleFormState {
     tanggal: jiff::civil::Date,
     /// indeks lot pembelian asal (wajib pilih)
     lot: Option<usize>,
-    berat: String,
-    harga: String, // total uang diterima (Rp)
+    /// jumlah buah yang dijual (total berat = jml × berat per buah lot)
+    jml: String,
+    harga: String, // uang diterima, diformat rupiah (titik ribuan)
     error: String,
+}
+
+/// Format live angka menjadi rupiah: "23000000" -> "23.000.000"
+fn format_rupiah_live(s: &mut String) {
+    let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        s.clear();
+        return;
+    }
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        let dari_kanan = digits.len() - i;
+        if dari_kanan > 1 && (dari_kanan - 1) % 3 == 0 {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    *s = out;
 }
 
 /// Sisa berat per lot pembelian + biaya pokok per penjualan.
@@ -743,7 +762,7 @@ impl App {
                 id: None,
                 tanggal: jiff::civil::Date::strptime("%Y-%m-%d", &Local::now().date_naive().format("%Y-%m-%d").to_string()).unwrap(),
                 lot: None,
-                berat: String::new(),
+                jml: "1".into(),
                 harga: String::new(),
                 error: String::new(),
             });
@@ -828,8 +847,27 @@ impl App {
                     id: Some(s.id),
                     tanggal: jiff::civil::Date::strptime("%Y-%m-%d", &s.tanggal.format("%Y-%m-%d").to_string()).unwrap_or_else(|_| jiff::civil::Date::strptime("%Y-%m-%d", &Local::now().date_naive().format("%Y-%m-%d").to_string()).unwrap()),
                     lot: s.purchase_id.and_then(|pid| purchases.iter().position(|p| p.id == pid)),
-                    berat: fmt_num(s.berat_gr),
-                    harga: format!("{:.0}", s.harga_jual),
+                    jml: {
+                        // turunkan jumlah buah dari berat & berat-per-buah lot
+                        let unit = purchases
+                            .iter()
+                            .find(|p| Some(p.id) == s.purchase_id)
+                            .map(|p| p.berat_gr / p.jml.max(1) as f64)
+                            .unwrap_or(s.berat_gr);
+                        if unit > 0.0 { (s.berat_gr / unit).round().max(1.0) as i64 } else { 1 }.to_string()
+                    },
+                    harga: {
+                        let digits: String = format!("{:.0}", s.harga_jual).chars().filter(|c| c.is_ascii_digit()).collect();
+                        let mut out = String::new();
+                        for (i, c) in digits.chars().enumerate() {
+                            let dari_kanan = digits.len() - i;
+                            if dari_kanan > 1 && (dari_kanan - 1) % 3 == 0 {
+                                out.push('.');
+                            }
+                            out.push(c);
+                        }
+                        out
+                    },
                     error: String::new(),
                 });
             }
@@ -893,23 +931,41 @@ impl App {
                     .show_ui(ui, |ui| {
                         for &l in &opts {
                             let p = &purchases[l];
+                            let v = if p.varian.is_empty() { String::new() } else { format!(" ({})", p.varian) };
                             ui.selectable_value(
                                 &mut form.lot,
                                 Some(l),
-                                format!("{} · {} · sisa {} gr", p.tanggal.format("%Y-%m-%d"), p.jenis, fmt_num(sisa_lots[l])),
+                                format!("{} · {}{} · sisa {} gr", p.tanggal.format("%Y-%m-%d"), p.jenis, v, fmt_num(sisa_lots[l])),
                             );
                         }
                     });
             }
 
+            // jumlah buah + info berat per buah & total
+            let unit = form.lot.and_then(|l| purchases.get(l)).map(|p| p.berat_gr / p.jml.max(1) as f64);
+            let sisa_lot = form.lot.map(|l| sisa_lots[l]);
             ui.horizontal(|ui| {
-                ui.label("Berat terjual (gr)");
-                ui.text_edit_singleline(&mut form.berat);
+                ui.label("Jumlah dijual (buah)");
+                ui.text_edit_singleline(&mut form.jml);
+                if let (Some(u), Some(sl)) = (unit, sisa_lot) {
+                    let jml_in: f64 = form.jml.trim().parse().unwrap_or(0.0);
+                    if jml_in >= 1.0 {
+                        ui.colored_label(egui::Color32::GRAY, format!("→ total {} gr", fmt_num(jml_in * u)));
+                    }
+                    let maks = (sl / u).floor();
+                    if maks >= 1.0 {
+                        ui.colored_label(egui::Color32::GRAY, format!("(maks {} buah · sisa {} gr)", maks as i64, fmt_num(sl)));
+                    }
+                }
             });
             ui.horizontal(|ui| {
-                ui.label("Uang diterima (Rp)");
+                ui.label("Uang diterima");
                 ui.text_edit_singleline(&mut form.harga);
+                if form.harga.trim().is_empty() {
+                    ui.colored_label(egui::Color32::GRAY, "Rp");
+                }
             });
+            format_rupiah_live(&mut form.harga);
 
             if !form.error.is_empty() {
                 ui.colored_label(egui::Color32::RED, &form.error);
@@ -917,35 +973,42 @@ impl App {
             ui.horizontal(|ui| {
                 if ui.button("💾 Simpan").clicked() {
                     let tanggal = NaiveDate::parse_from_str(&form.tanggal.to_string(), "%Y-%m-%d");
-                    let berat = form.berat.trim().replace(',', ".").parse::<f64>();
-                    let harga = form.harga.trim().replace('.', "").replace(',', "").parse::<f64>();
+                    let jml = form.jml.trim().parse::<f64>().ok();
+                    let harga = form.harga.trim().replace('.', "").parse::<f64>();
                     let lot_valid = form.lot.map(|l| l < purchases.len()).unwrap_or(false);
+                    // total berat = jml × berat per buah lot terpilih
+                    let berat = jml.and_then(|j| {
+                        form.lot.and_then(|l| purchases.get(l)).map(|p| j * (p.berat_gr / p.jml.max(1) as f64))
+                    });
                     match (tanggal, berat, harga) {
-                        (Ok(t), Ok(b), Ok(h)) if b > 0.0 && h > 0.0 && lot_valid && b <= sisa_lots[form.lot.unwrap()] + 1e-9 => {
-                            let pid = purchases[form.lot.unwrap()].id;
-                            let s = Sale {
-                                id: form.id.unwrap_or(0),
-                                tanggal: t,
-                                berat_gr: b,
-                                harga_jual: h,
-                                purchase_id: Some(pid),
-                            };
-                            let res = match form.id {
-                                Some(_) => self.db_mut().update_sale(&s),
-                                None => self.db_mut().add_sale(&s),
-                            };
-                            match res {
-                                Ok(()) => {
-                                    self.status = "Penjualan tersimpan.".into();
-                                    close = true;
+                        (Ok(t), Some(b), Ok(h)) if b > 0.0 && h > 0.0 && lot_valid => {
+                            let sisa = sisa_lots[form.lot.unwrap()];
+                            if b > sisa + 1e-9 {
+                                let maks = (sisa / form.lot.and_then(|l| purchases.get(l)).map(|p| p.berat_gr / p.jml.max(1) as f64).unwrap_or(1.0)).floor();
+                                form.error = format!("melebihi sisa lot terpilih (maks {} buah · sisa {} gr)", maks as i64, fmt_num(sisa));
+                            } else {
+                                let pid = purchases[form.lot.unwrap()].id;
+                                let s = Sale {
+                                    id: form.id.unwrap_or(0),
+                                    tanggal: t,
+                                    berat_gr: b,
+                                    harga_jual: h,
+                                    purchase_id: Some(pid),
+                                };
+                                let res = match form.id {
+                                    Some(_) => self.db_mut().update_sale(&s),
+                                    None => self.db_mut().add_sale(&s),
+                                };
+                                match res {
+                                    Ok(()) => {
+                                        self.status = "Penjualan tersimpan.".into();
+                                        close = true;
+                                    }
+                                    Err(e) => form.error = format!("gagal simpan: {e}"),
                                 }
-                                Err(e) => form.error = format!("gagal simpan: {e}"),
                             }
                         }
-                        (Ok(_), Ok(b), _) if lot_valid && b > sisa_lots[form.lot.unwrap()] + 1e-9 => {
-                            form.error = format!("melebihi sisa lot terpilih ({} gr)", fmt_num(sisa_lots[form.lot.unwrap()]))
-                        }
-                        _ => form.error = "berat & harga tidak valid (keduanya > 0)".into(),
+                        _ => form.error = "jumlah & uang diterima tidak valid (jumlah ≥ 1, uang > 0)".into(),
                     }
                 }
                 if ui.button("Batal").clicked() {
@@ -1336,6 +1399,23 @@ mod tests {
         let (_, biaya3, oversold3) = alokasi_penjualan(&purchases, &sales3);
         assert!(oversold3);
         assert!((biaya3[0] - 55_000_000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn format_rupiah_live_menambahkan_pemisah() {
+        let mut s = "23000000".to_string();
+        format_rupiah_live(&mut s);
+        assert_eq!(s, "23.000.000");
+        let mut s2 = "5".to_string();
+        format_rupiah_live(&mut s2);
+        assert_eq!(s2, "5");
+        let mut s3 = String::new();
+        format_rupiah_live(&mut s3);
+        assert_eq!(s3, "");
+        // input campur (misal paste "Rp 1.500.000") tetap benar
+        let mut s4 = "Rp 1.500.000".to_string();
+        format_rupiah_live(&mut s4);
+        assert_eq!(s4, "1.500.000");
     }
 
     #[test]
