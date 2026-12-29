@@ -4,6 +4,14 @@ Aplikasi GUI desktop (Rust + egui) untuk mencatat pembelian emas Antam, memantau
 harga, menghitung profit/return/zakat — pengganti `antam.xlsx`.
 Icon: batangan emas + grafik hijau (`assets/icon.png`, konsep B di `../branding/`).
 
+## Unduh (tanpa build)
+
+Setiap rilis punya artifact siap pakai di **Actions → build → run terbaru** (atau Releases saat tag dibuat):
+- Linux: `emasku-linux-x86_64.tar.gz`
+- Windows: `EmasKu-windows-x86_64.zip` (icon sudah ter-embed di exe)
+- macOS: `EmasKu-macos-aarch64.dmg` (Apple Silicon) / `EmasKu-macos-x86_64.dmg` (Intel)
+  - App belum ditandatangani: klik kanan → Open pertama kali.
+
 ## Menjalankan
 
 ```bash

@@ -14,3 +14,6 @@ png = "0.18.1"
 rfd = "0.18.0"
 rusqlite = { version = "0.44.0", features = ["bundled-sqlcipher-vendored-openssl"] }
 ureq = "3.6.1"
+
+[build-dependencies]
+winresource = "0.1.34"
